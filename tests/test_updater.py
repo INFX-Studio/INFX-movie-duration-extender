@@ -99,17 +99,64 @@ def test_verify_sha256(tmp_path):
         updater.verify_sha256(str(f), '0' * 64)
 
 
-def test_installed_app_path_only_when_frozen_in_applications(mac, monkeypatch):
+APP = 'INFX Movie Duration Extender.app'
+EXE_IN_BUNDLE = 'Contents/MacOS/INFX Movie Duration Extender'
+
+
+@pytest.fixture
+def home(monkeypatch, tmp_path):
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('HOME', str(home))
+    return home
+
+
+def _run_from(monkeypatch, bundle):
+    monkeypatch.setattr(updater.sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(updater.sys, 'executable', f'{bundle}/{EXE_IN_BUNDLE}')
+
+
+def test_running_bundle_path_only_when_frozen(mac, monkeypatch):
+    monkeypatch.setattr(updater.sys, 'frozen', False, raising=False)
+    assert updater.running_bundle_path() is None
+    _run_from(monkeypatch, f'/Volumes/INFX/{APP}')
+    assert updater.running_bundle_path() == f'/Volumes/INFX/{APP}'
+
+
+def test_is_canonical_location(mac, home):
+    assert updater.is_canonical(f'/Applications/{APP}')
+    assert updater.is_canonical(f'{home}/Applications/{APP}')
+    assert not updater.is_canonical(f'/Applications/Tools/{APP}')
+    assert not updater.is_canonical(f'{home}/Downloads/{APP}')
+    assert not updater.is_canonical(f'/Volumes/INFX/{APP}')
+
+
+def test_mac_target_path_keeps_canonical_bundle(mac, home, monkeypatch):
+    monkeypatch.setattr(updater, '_can_write', lambda path: False)
+    assert updater.mac_target_path(f'{home}/Applications/{APP}') == f'{home}/Applications/{APP}'
+    assert updater.mac_target_path(f'/Applications/{APP}') == f'/Applications/{APP}'
+
+
+def test_mac_target_path_moves_others_to_applications(mac, home, monkeypatch):
+    monkeypatch.setattr(updater, '_can_write', lambda path: path == '/Applications')
+    assert updater.mac_target_path(f'{home}/Downloads/{APP}') == f'/Applications/{APP}'
+
+
+def test_mac_target_path_uses_home_applications_without_permission(mac, home, monkeypatch):
+    monkeypatch.setattr(updater, '_can_write', lambda path: False)
+    assert updater.mac_target_path(f'/Volumes/INFX/{APP}') == f'{home}/Applications/{APP}'
+
+
+def test_installed_app_path_macos_any_location_when_frozen(mac, home, monkeypatch):
     monkeypatch.setattr(updater.sys, 'frozen', False, raising=False)
     assert updater.installed_app_path() is None
 
-    monkeypatch.setattr(updater.sys, 'frozen', True, raising=False)
-    exe = '/Applications/INFX Movie Duration Extender.app/Contents/MacOS/INFX Movie Duration Extender'
-    monkeypatch.setattr(updater.sys, 'executable', exe)
-    assert updater.installed_app_path() == '/Applications/INFX Movie Duration Extender.app'
+    monkeypatch.setattr(updater, '_can_write', lambda path: True)
+    _run_from(monkeypatch, f'/Applications/{APP}')
+    assert updater.installed_app_path() == f'/Applications/{APP}'
 
-    monkeypatch.setattr(updater.sys, 'executable', '/Users/me/Downloads/X.app/Contents/MacOS/X')
-    assert updater.installed_app_path() is None
+    _run_from(monkeypatch, f'{home}/Downloads/{APP}')
+    assert updater.installed_app_path() == f'/Applications/{APP}'
 
 
 def test_installed_app_path_windows_is_exe_folder_when_frozen(win, monkeypatch):
@@ -136,6 +183,8 @@ def test_helper_script_swaps_bundle_then_relaunches(mac, tmp_path):
     # 새 번들을 임시 이름으로 복사한 뒤 교체해야 실패 시 기존 앱이 남습니다.
     assert text.index('ditto') < text.index('rm -rf "$APP"') < text.index('mv "$APP.new" "$APP"')
     assert text.rstrip().endswith('open "$APP"')
+    # ~/Applications 처럼 대상 폴더가 없을 수 있으므로 복사 전에 만듭니다.
+    assert text.index('mkdir -p "$(dirname "$APP")"') < text.index('ditto')
 
 
 def test_windows_helper_script_runs_silent_installer_then_relaunches(win, monkeypatch, tmp_path):
@@ -166,3 +215,42 @@ def test_check_for_update_uses_fetch_json(mac, monkeypatch):
     monkeypatch.setattr(updater, 'fetch_json', lambda url, timeout: json.loads(json.dumps(RELEASE)))
     assert updater.check_for_update('1.0.0').tag == 'v1.2.0'
     assert updater.check_for_update('1.2.0') is None
+
+
+class _FakeResponse:
+    def __init__(self, body: bytes):
+        self.headers = {'Content-Length': str(len(body))}
+        self._body = body
+
+    def read(self, *_):
+        body, self._body = self._body, b''
+        return body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+
+def test_https_requests_use_certifi_ca_bundle(monkeypatch, tmp_path):
+    import certifi
+
+    cafiles = []
+    contexts = []
+
+    def fake_context(*, cafile=None):
+        cafiles.append(cafile)
+        return object()
+
+    def fake_urlopen(request, timeout, context=None):
+        contexts.append(context)
+        return _FakeResponse(b'{}')
+
+    monkeypatch.setattr(updater.ssl, 'create_default_context', fake_context)
+    monkeypatch.setattr(updater.urllib.request, 'urlopen', fake_urlopen)
+    updater.fetch_json('https://x/a', 1)
+    updater.fetch_text('https://x/b', 1)
+    updater.download('https://x/c', str(tmp_path / 'c'), 1)
+    assert cafiles == [certifi.where()] * 3
+    assert len(contexts) == 3 and all(ctx is not None for ctx in contexts)

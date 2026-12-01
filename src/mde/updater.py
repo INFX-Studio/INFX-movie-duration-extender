@@ -3,7 +3,7 @@
 최신 릴리즈의 배포 파일과 `.sha256` 파일을 내려받아 해시를 확인한 뒤,
 별도 헬퍼 스크립트가 앱 종료를 기다렸다가 설치된 앱을 교체하고 다시 실행합니다.
 
-- macOS: DMG 를 받아 `/Applications` 의 번들을 교체합니다. (bash)
+- macOS: DMG 를 받아 응용 프로그램 폴더(`/Applications` 또는 `~/Applications`)의 번들을 교체합니다. (bash)
 - Windows: 설치 파일(setup.exe)을 받아 설치된 폴더에 조용히 덮어 설치합니다. (PowerShell)
 """
 
@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import re
+import ssl
 import stat
 import subprocess
 import sys
@@ -22,6 +23,8 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
+
+import certifi
 
 log = logging.getLogger(__name__)
 
@@ -87,18 +90,27 @@ def _request(url: str) -> urllib.request.Request:
     return urllib.request.Request(url, headers={'User-Agent': USER_AGENT, 'Accept': 'application/vnd.github+json'})
 
 
+def _ssl_context() -> ssl.SSLContext:
+    # 번들된 OpenSSL 의 기본 CA 경로는 빌드한 Mac 의 경로라 다른 Mac 에서는 없으므로 certifi 의 CA 를 씁니다.
+    return ssl.create_default_context(cafile=certifi.where())
+
+
+def _urlopen(url: str, timeout: int):
+    return urllib.request.urlopen(_request(url), timeout=timeout, context=_ssl_context())
+
+
 def fetch_json(url: str, timeout: int) -> dict:
-    with urllib.request.urlopen(_request(url), timeout=timeout) as resp:
+    with _urlopen(url, timeout) as resp:
         return json.loads(resp.read().decode('utf-8'))
 
 
 def fetch_text(url: str, timeout: int) -> str:
-    with urllib.request.urlopen(_request(url), timeout=timeout) as resp:
+    with _urlopen(url, timeout) as resp:
         return resp.read().decode('utf-8')
 
 
 def download(url: str, dest: str, timeout: int, progress: Callable[[int, int], None] | None = None) -> None:
-    with urllib.request.urlopen(_request(url), timeout=timeout) as resp, open(dest, 'wb') as out:
+    with _urlopen(url, timeout) as resp, open(dest, 'wb') as out:
         total = int(resp.headers.get('Content-Length') or 0)
         done = 0
         while True:
@@ -137,22 +149,52 @@ def verify_sha256(path: str, expected: str) -> None:
         raise UpdateError(f'다운로드한 파일의 SHA-256 이 다릅니다. 예상 {expected[:12]}…, 실제 {actual[:12]}…')
 
 
+def canonical_dirs() -> list[str]:
+    """macOS 정식 설치 위치(응용 프로그램 폴더)."""
+    return ['/Applications', os.path.join(os.path.expanduser('~'), 'Applications')]
+
+
+def running_bundle_path() -> str | None:
+    """macOS 에서 패키징된 앱으로 실행 중이면 실행 중인 번들 경로, 아니면 None 입니다."""
+    if IS_WINDOWS or not getattr(sys, 'frozen', False):
+        return None
+    # <App>.app/Contents/MacOS/<exe>
+    return str(PurePosixPath(sys.executable).parent.parent.parent)
+
+
+def is_canonical(bundle: str) -> bool:
+    """번들이 정식 설치 위치 바로 아래에 있는지 확인합니다."""
+    return str(PurePosixPath(bundle).parent) in canonical_dirs()
+
+
+def _can_write(path: str) -> bool:
+    return os.access(path, os.W_OK)
+
+
+def mac_target_path(bundle: str) -> str:
+    """macOS 에서 업데이트·설치할 번들 경로를 정합니다.
+
+    정식 위치에 있으면 그 번들 자신, 아니면 `/Applications/<번들 이름>`
+    (`/Applications` 에 쓸 수 없으면 `~/Applications/<번들 이름>`) 입니다.
+    """
+    if is_canonical(bundle):
+        return bundle
+    name = PurePosixPath(bundle).name
+    system_dir, user_dir = canonical_dirs()
+    return os.path.join(system_dir if _can_write(system_dir) else user_dir, name)
+
+
 def installed_app_path() -> str | None:
     """업데이트로 교체할 설치 경로를 돌려줍니다. 패키징된 앱이 아니면 None 입니다.
 
-    - macOS: `/Applications` 아래에 설치된 번들로 실행 중일 때만 번들 경로.
+    - macOS: 실행 위치와 상관없이 `mac_target_path` 가 정한 번들 경로.
     - Windows: 실행 파일이 들어 있는 설치 폴더.
     """
     if not getattr(sys, 'frozen', False):
         return None
     if IS_WINDOWS:
         return str(PureWindowsPath(sys.executable).parent)
-    exe = PurePosixPath(sys.executable)
-    # <App>.app/Contents/MacOS/<exe>
-    app = exe.parent.parent.parent
-    if app.suffix != '.app' or app.parent != PurePosixPath('/Applications'):
-        return None
-    return str(app)
+    return mac_target_path(running_bundle_path())
 
 
 _HELPER_TEMPLATE = '''#!/bin/bash
@@ -163,6 +205,7 @@ APP={app}
 MNT="$(mktemp -d)"
 while kill -0 "$PID" 2>/dev/null; do sleep 0.5; done
 hdiutil attach -quiet -nobrowse -readonly -mountpoint "$MNT" "$DMG" || exit 1
+mkdir -p "$(dirname "$APP")"
 rm -rf "${{APP}}.new"
 ditto "$MNT/$(basename "$APP")" "$APP.new" || {{ hdiutil detach -quiet "$MNT"; exit 1; }}
 hdiutil detach -quiet "$MNT"

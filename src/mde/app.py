@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QRect, QSettings, Qt, QThread, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPalette
+from PySide6.QtGui import QAction, QColor, QImage, QPainter, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenuBar,
     QMessageBox,
     QPushButton,
     QRadioButton,
@@ -57,7 +58,7 @@ from .core import (
     validate_target,
     warmup_ffprobe,
 )
-from .update_ui import AutoUpdater
+from .update_ui import AutoUpdater, prepare_installation, show_error
 
 APP_NAME = 'INFX Movie Duration Extender'
 APP_DESCRIPTION = (
@@ -1333,13 +1334,64 @@ def _setup_logging() -> None:
     )
 
 
+def _create_menu_bar(on_check_update: Callable[[], None]) -> QMenuBar | None:
+    """macOS 전역 메뉴 막대에 '업데이트 확인…'을 추가합니다. Windows 에는 메뉴를 만들지 않습니다."""
+    if sys.platform != 'darwin':
+        return None
+    menubar = QMenuBar()  # 부모가 없으면 macOS 에서 모든 창이 함께 쓰는 전역 메뉴 막대가 됩니다.
+    menu = menubar.addMenu('도움말')
+    action = QAction('업데이트 확인…', menu)
+    # 앱 이름 메뉴로 옮겨 표시합니다.
+    action.setMenuRole(QAction.MenuRole.ApplicationSpecificRole)
+    action.triggered.connect(on_check_update)
+    menu.addAction(action)
+    return menubar
+
+
+def _log_file() -> str:
+    return str(LOG_DIR / 'app.log')
+
+
+def _excepthook(exc_type, exc, tb) -> None:
+    """처리되지 않은 예외(Qt slot 안의 예외 포함)를 오류창으로 표시합니다. 앱은 종료하지 않습니다."""
+    show_error(QApplication.activeWindow(), APP_NAME, '예상하지 못한 오류가 발생했습니다.', exc, _log_file())
+
+
+def _start(argv: list[str]) -> tuple[int | None, tuple]:
+    """창을 띄우고 시작 단계를 실행합니다.
+
+    (종료 코드, 유지할 객체) 를 돌려줍니다. 종료 코드가 None 이면 이벤트 루프를 실행합니다.
+    시작 단계에서 오류가 나면 오류창을 표시하고 가능한 한 계속 실행합니다.
+    """
+    try:
+        window = MovieDurationExtender()
+    except Exception as exc:  # noqa: BLE001 - 창을 만들지 못하면 오류를 보여 주고 종료합니다.
+        show_error(None, APP_NAME, '앱을 시작하지 못했습니다.', exc, _log_file())
+        return 1, ()
+    window.show()
+    try:
+        if not prepare_installation(window, APP_NAME, argv, log_file=_log_file()):
+            return 0, (window,)
+    except Exception as exc:  # noqa: BLE001
+        show_error(window, APP_NAME, '설치 위치를 정리하지 못했습니다.', exc, _log_file())
+    auto_updater = menubar = None
+    try:
+        auto_updater = AutoUpdater(window, APP_NAME, is_busy=window._is_running)
+        # 메뉴 막대가 해제되지 않도록 참조를 돌려줍니다.
+        menubar = _create_menu_bar(auto_updater.check_now)
+        auto_updater.start()
+    except Exception as exc:  # noqa: BLE001
+        show_error(window, APP_NAME, '업데이트 기능을 시작하지 못했습니다.', exc, _log_file())
+    return None, (window, auto_updater, menubar)
+
+
 def main() -> int:
     _setup_logging()
     app = QApplication(sys.argv)
+    sys.excepthook = _excepthook
     app.setApplicationName(APP_NAME)
     _apply_dark_theme(app)
-    window = MovieDurationExtender()
-    window.show()
-    auto_updater = AutoUpdater(window, APP_NAME)
-    auto_updater.start()
+    code, _refs = _start(sys.argv)
+    if code is not None:
+        return code
     return app.exec()

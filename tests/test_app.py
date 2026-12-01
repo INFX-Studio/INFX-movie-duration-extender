@@ -205,3 +205,346 @@ def test_auto_updater_skips_when_not_installed(qapp, monkeypatch, caplog):
     au.start()
     qapp.processEvents()
     assert called == []
+
+
+@pytest.fixture
+def dialogs(monkeypatch):
+    shown = []
+    monkeypatch.setattr(QMessageBox, 'information', lambda _parent, _title, text: shown.append(('info', text)))
+    monkeypatch.setattr(QMessageBox, 'warning', lambda _parent, _title, text: shown.append(('warning', text)))
+    return shown
+
+
+def _wait_for(qapp, predicate, timeout_ms=5000):
+    from PySide6.QtCore import QDeadlineTimer
+
+    deadline = QDeadlineTimer(timeout_ms)
+    while not predicate() and not deadline.hasExpired():
+        qapp.processEvents()
+    assert predicate()
+
+
+def _frozen_updater(monkeypatch, busy=False):
+    from mde import update_ui, updater
+
+    monkeypatch.setattr(updater, 'installed_app_path', lambda: '/Applications/X.app')
+    return update_ui.AutoUpdater(QWidget(), 'X', is_busy=lambda: busy)
+
+
+def test_manual_check_reports_latest_version(qapp, monkeypatch, dialogs):
+    from mde import __version__, updater
+
+    monkeypatch.setattr(updater, 'check_for_update', lambda v: None)
+    au = _frozen_updater(monkeypatch)
+    au.check_now()
+    _wait_for(qapp, lambda: dialogs)
+    assert dialogs == [('info', f'최신 버전입니다. (현재 {__version__})')]
+    _wait_for(qapp, lambda: not au.is_active())
+
+
+def test_manual_check_shows_failure_reason(qapp, monkeypatch, dialogs):
+    from mde import updater
+
+    def fail(_v):
+        raise OSError('CERTIFICATE_VERIFY_FAILED')
+
+    monkeypatch.setattr(updater, 'check_for_update', fail)
+    au = _frozen_updater(monkeypatch)
+    au.check_now()
+    _wait_for(qapp, lambda: dialogs)
+    kind, text = dialogs[0]
+    assert kind == 'warning' and 'CERTIFICATE_VERIFY_FAILED' in text
+    _wait_for(qapp, lambda: not au.is_active())
+
+
+def test_auto_check_failure_is_only_logged(qapp, monkeypatch, dialogs):
+    from mde import updater
+
+    done = []
+
+    def fail(_v):
+        done.append(True)
+        raise OSError('offline')
+
+    monkeypatch.setattr(updater, 'check_for_update', fail)
+    au = _frozen_updater(monkeypatch)
+    au.start()
+    _wait_for(qapp, lambda: done and not au.is_active())
+    assert dialogs == []
+
+
+def test_manual_check_starts_update_when_found(qapp, monkeypatch, dialogs):
+    from mde import update_ui, updater
+
+    info = updater.ReleaseInfo('v9.0.0', 'a.dmg', 'https://x/a', 'https://x/a.sha256')
+    monkeypatch.setattr(updater, 'check_for_update', lambda v: info)
+    found = []
+    monkeypatch.setattr(update_ui.AutoUpdater, '_on_found', lambda self, i: found.append(i))
+    au = _frozen_updater(monkeypatch)
+    au.check_now()
+    _wait_for(qapp, lambda: found)
+    assert found == [info]
+    assert dialogs == []
+
+
+def test_manual_check_blocked_while_converting(qapp, monkeypatch, dialogs):
+    from mde import updater
+
+    called = []
+    monkeypatch.setattr(updater, 'check_for_update', lambda v: called.append(v))
+    au = _frozen_updater(monkeypatch, busy=True)
+    au.check_now()
+    qapp.processEvents()
+    assert called == []
+    assert dialogs == [('info', '변환 작업 중입니다. 작업이 끝난 뒤 다시 시도해 주세요.')]
+
+
+def test_manual_check_ignored_while_checking(qapp, monkeypatch, dialogs):
+    import threading
+
+    from mde import updater
+
+    release = threading.Event()
+    called = []
+
+    def slow(_v):
+        called.append(True)
+        release.wait(5)
+
+    monkeypatch.setattr(updater, 'check_for_update', slow)
+    au = _frozen_updater(monkeypatch)
+    au.start()
+    au.check_now()
+    release.set()
+    _wait_for(qapp, lambda: not au.is_active())
+    assert called == [True]
+    assert dialogs == []
+
+
+def test_manual_check_from_source_explains(qapp, monkeypatch, dialogs):
+    from mde import update_ui, updater
+
+    monkeypatch.setattr(updater, 'installed_app_path', lambda: None)
+    called = []
+    monkeypatch.setattr(updater, 'check_for_update', lambda v: called.append(v))
+    au = update_ui.AutoUpdater(QWidget(), 'X')
+    au.check_now()
+    assert called == []
+    assert dialogs == [('info', '패키징된 앱이 아니므로 업데이트를 확인할 수 없습니다.')]
+
+
+def test_manual_download_failure_is_shown(qapp, monkeypatch, dialogs):
+    au = _frozen_updater(monkeypatch)
+    au._manual = True
+    au._on_failed('connection reset', False)
+    kind, text = dialogs[0]
+    assert kind == 'warning' and 'connection reset' in text
+    assert not au.is_active()
+
+
+def test_menu_bar_has_update_action_on_macos(qapp, monkeypatch):
+    from PySide6.QtGui import QAction
+
+    monkeypatch.setattr(mde_app.sys, 'platform', 'darwin')
+    clicked = []
+    menubar = mde_app._create_menu_bar(lambda: clicked.append(True))
+    actions = [a for a in menubar.findChildren(QAction) if a.text() == '업데이트 확인…']
+    assert len(actions) == 1
+    assert actions[0].menuRole() == QAction.MenuRole.ApplicationSpecificRole
+    actions[0].trigger()
+    assert clicked == [True]
+
+
+def test_no_menu_bar_on_windows(qapp, monkeypatch):
+    monkeypatch.setattr(mde_app.sys, 'platform', 'win32')
+    assert mde_app._create_menu_bar(lambda: None) is None
+
+
+# ----------------------------------------------------------------------
+# macOS 설치 위치 정리 (첫 실행)
+# ----------------------------------------------------------------------
+
+
+@pytest.fixture
+def install_env(monkeypatch):
+    from mde import relocate, updater
+
+    env = {'relocated': [], 'trashed': []}
+    monkeypatch.setattr(updater, 'mac_target_path', lambda bundle: '/Applications/X.app')
+    monkeypatch.setattr(relocate, 'relocate', lambda bundle, target: env['relocated'].append((bundle, target)))
+    monkeypatch.setattr(relocate, 'newer_installed', lambda target, version: False)
+    monkeypatch.setattr(relocate, 'find_bundles', lambda: ['/Users/me/Downloads/X.app', '/Users/me/Desktop/X.app'])
+    monkeypatch.setattr(relocate, 'old_copies', lambda paths, me, version: list(paths))
+
+    def set_bundle(bundle):
+        monkeypatch.setattr(updater, 'running_bundle_path', lambda: bundle)
+
+    env['set_bundle'] = set_bundle
+    env['trash'] = lambda path: env['trashed'].append(path) or path != '/Users/me/Desktop/X.app'
+    return env
+
+
+def test_prepare_installation_skips_source_run(qapp, install_env, dialogs):
+    from mde import update_ui
+
+    install_env['set_bundle'](None)
+    assert update_ui.prepare_installation(QWidget(), 'X', ['app'], log_file='app.log', trash=install_env['trash'])
+    assert install_env['relocated'] == [] and install_env['trashed'] == [] and dialogs == []
+
+
+def test_prepare_installation_relocates_from_other_location(qapp, install_env, dialogs):
+    from mde import update_ui
+
+    install_env['set_bundle']('/Volumes/INFX/X.app')
+    assert not update_ui.prepare_installation(QWidget(), 'X', ['app'], log_file='app.log', trash=install_env['trash'])
+    assert install_env['relocated'] == [('/Volumes/INFX/X.app', '/Applications/X.app')]
+    assert install_env['trashed'] == []
+
+
+def test_prepare_installation_does_not_relocate_twice(qapp, install_env, dialogs):
+    from mde import update_ui
+
+    install_env['set_bundle']('/private/var/folders/T/AppTranslocation/1/d/X.app')
+    assert update_ui.prepare_installation(
+        QWidget(), 'X', ['app', '--relocated'], log_file='app.log', trash=install_env['trash']
+    )
+    assert install_env['relocated'] == [] and install_env['trashed'] == []
+
+
+def test_prepare_installation_after_relocation_notifies_and_cleans_up(qapp, install_env, dialogs, caplog):
+    from mde import update_ui
+
+    install_env['set_bundle']('/Applications/X.app')
+    with caplog.at_level('WARNING'):
+        assert update_ui.prepare_installation(
+            QWidget(), 'X', ['app', '--relocated'], log_file='app.log', trash=install_env['trash']
+        )
+    assert install_env['relocated'] == []
+    assert install_env['trashed'] == ['/Users/me/Downloads/X.app', '/Users/me/Desktop/X.app']
+    assert [kind for kind, _ in dialogs] == ['info', 'info']
+    assert '응용 프로그램 폴더에 설치했습니다' in dialogs[0][1]
+    assert '이전 버전 1개를 휴지통으로 옮겼습니다' in dialogs[1][1]
+    assert '/Users/me/Desktop/X.app' in caplog.text
+
+
+def test_prepare_installation_without_old_copies_is_silent(qapp, install_env, dialogs, monkeypatch):
+    from mde import relocate, update_ui
+
+    monkeypatch.setattr(relocate, 'old_copies', lambda paths, me, version: [])
+    install_env['set_bundle']('/Applications/X.app')
+    assert update_ui.prepare_installation(QWidget(), 'X', ['app'], log_file='app.log', trash=install_env['trash'])
+    assert dialogs == []
+
+
+@pytest.fixture
+def error_boxes(monkeypatch):
+    shown = []
+
+    def fake_exec(box):
+        shown.append(
+            {
+                'icon': box.icon(),
+                'title': box.windowTitle(),
+                'text': box.text(),
+                'info': box.informativeText(),
+                'detail': box.detailedText(),
+            }
+        )
+        return 0
+
+    monkeypatch.setattr(QMessageBox, 'exec', fake_exec)
+    return shown
+
+
+def _raise(exc):
+    raise exc
+
+
+def test_show_error_has_summary_trace_and_log_path(qapp, error_boxes, caplog):
+    from mde import update_ui
+
+    try:
+        _raise(RuntimeError('boom'))
+    except RuntimeError as exc:
+        error = exc
+    with caplog.at_level('ERROR'):
+        update_ui.show_error(None, 'X', '시작하지 못했습니다.', error, '/logs/app.log')
+    box = error_boxes[0]
+    assert box['icon'] == QMessageBox.Icon.Critical
+    assert '시작하지 못했습니다.' in box['text'] and 'boom' in box['text']
+    assert '/logs/app.log' in box['info']
+    assert 'Traceback' in box['detail'] and '_raise' in box['detail']
+    assert '시작하지 못했습니다.' in caplog.text and '_raise' in caplog.text
+
+
+def test_excepthook_shows_error_without_exiting(qapp, error_boxes):
+    try:
+        _raise(ValueError('slot failed'))
+    except ValueError as exc:
+        error = exc
+    mde_app._excepthook(ValueError, error, error.__traceback__)
+    assert len(error_boxes) == 1
+    assert 'slot failed' in error_boxes[0]['text']
+    assert str(mde_app.LOG_DIR / 'app.log') in error_boxes[0]['info']
+
+
+def test_start_exits_with_1_when_window_fails(qapp, monkeypatch, error_boxes):
+    monkeypatch.setattr(mde_app, 'MovieDurationExtender', lambda: _raise(RuntimeError('no window')))
+    code, _refs = mde_app._start(['app'])
+    assert code == 1
+    assert 'no window' in error_boxes[0]['text']
+
+
+def test_start_continues_when_startup_steps_fail(qapp, monkeypatch, settings_path, error_boxes):
+    monkeypatch.setattr(mde_app, 'prepare_installation', lambda *a, **k: _raise(OSError('mdfind broke')))
+    monkeypatch.setattr(mde_app.AutoUpdater, 'start', lambda self: _raise(RuntimeError('updater broke')))
+    code, refs = mde_app._start(['app'])
+    assert code is None
+    texts = [box['text'] for box in error_boxes]
+    assert any('mdfind broke' in t for t in texts) and any('updater broke' in t for t in texts)
+    refs[0].close()
+
+
+def test_start_returns_0_when_relaunching_elsewhere(qapp, monkeypatch, settings_path, error_boxes):
+    monkeypatch.setattr(mde_app, 'prepare_installation', lambda *a, **k: False)
+    code, refs = mde_app._start(['app'])
+    assert code == 0
+    assert error_boxes == []
+    refs[0].close()
+
+
+def test_prepare_installation_relocation_failure_shows_error_and_continues(
+    qapp, install_env, dialogs, error_boxes, monkeypatch
+):
+    from mde import relocate, update_ui
+
+    monkeypatch.setattr(relocate, 'newer_installed', lambda target, version: False)
+    monkeypatch.setattr(relocate, 'relocate', lambda bundle, target: _raise(OSError('ditto failed')))
+    install_env['set_bundle']('/Volumes/INFX/X.app')
+    assert update_ui.prepare_installation(QWidget(), 'X', ['app'], log_file='app.log', trash=install_env['trash'])
+    assert '응용 프로그램 폴더에 설치하지 못했습니다' in error_boxes[0]['text']
+    assert 'ditto failed' in error_boxes[0]['detail']
+    assert install_env['trashed'] == []
+
+
+def test_prepare_installation_launches_newer_installed_copy(qapp, install_env, dialogs, monkeypatch):
+    from mde import relocate, update_ui
+
+    launched = []
+    monkeypatch.setattr(relocate, 'newer_installed', lambda target, version: True)
+    monkeypatch.setattr(relocate, 'launch', lambda target: launched.append(target))
+    install_env['set_bundle']('/Volumes/INFX/X.app')
+    assert not update_ui.prepare_installation(QWidget(), 'X', ['app'], log_file='app.log', trash=install_env['trash'])
+    assert launched == ['/Applications/X.app']
+    assert install_env['relocated'] == []
+
+
+def test_prepare_installation_skips_cleanup_when_mdfind_fails(qapp, install_env, dialogs, monkeypatch, caplog):
+    from mde import relocate, update_ui
+
+    monkeypatch.setattr(relocate, 'find_bundles', lambda: _raise(OSError('mdfind missing')))
+    install_env['set_bundle']('/Applications/X.app')
+    with caplog.at_level('WARNING'):
+        assert update_ui.prepare_installation(QWidget(), 'X', ['app'], log_file='app.log', trash=install_env['trash'])
+    assert install_env['trashed'] == [] and dialogs == []
+    assert 'mdfind missing' in caplog.text

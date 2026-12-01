@@ -14,6 +14,7 @@ ffmpeg 가 내장되어 있어 별도 설치 없이 바로 사용할 수 있습�
 
 1. [Releases](https://github.com/INFX-Studio/INFX-movie-duration-extender/releases/latest) 에서 `INFX-Movie-Duration-Extender-<버전>-arm64.dmg` 를 내려받습니다.
 2. DMG 를 열고 앱을 `Applications` 폴더로 끌어다 놓습니다.
+   - DMG 안이나 다운로드 폴더 등 다른 위치에서 바로 실행해도 됩니다. 앱이 스스로 `/Applications`(쓰기 권한이 없으면 `~/Applications`)에 복사한 뒤 그 위치에서 다시 실행하고, 설치했다는 안내를 한 번 표시합니다.
 3. 처음 실행할 때 "확인되지 않은 개발자" 경고가 나오면 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기** 를 한 번 눌러 주세요.
    - 또는 터미널에서 다음 명령을 실행해 주세요.
 
@@ -22,6 +23,8 @@ ffmpeg 가 내장되어 있어 별도 설치 없이 바로 사용할 수 있습�
      ```
 
 앱은 Apple Developer ID 로 서명·공증되어 있지 않습니다(ad-hoc 서명). 이 경고는 첫 실행 때 한 번만 나옵니다.
+
+응용 프로그램 폴더에서 실행되면 Spotlight 로 같은 앱의 다른 사본을 찾아, 현재 버전 이하인 사본을 휴지통으로 옮기고 옮긴 개수를 한 번 안내합니다. 마운트된 DMG(`/Volumes`), 휴지통 안의 사본, 현재보다 높은 버전은 그대로 둡니다. 영구 삭제는 하지 않으므로 필요하면 휴지통에서 되살릴 수 있습니다.
 
 ### Windows
 
@@ -37,7 +40,10 @@ ffmpeg 가 내장되어 있어 별도 설치 없이 바로 사용할 수 있습�
 
 - 앱을 실행하면 GitHub Releases 의 최신 버전을 확인합니다. 새 버전이 있으면 내려받아 설치한 뒤 앱을 다시 시작합니다.
 - 다운로드한 파일(macOS 는 DMG, Windows 는 설치 파일)은 릴리즈에 함께 올라간 `.sha256` 파일로 무결성을 확인합니다.
-- macOS 에서는 `/Applications` 에 설치된 앱에서만 동작합니다. 다른 위치에서 실행하면 확인을 건너뜁니다.
+- HTTPS 인증서는 앱에 포함된 `certifi` CA 목록으로 확인합니다. 시스템에 Homebrew 등 별도 도구가 없어도 동작합니다.
+- macOS 에서는 실행 위치와 상관없이 동작합니다. 앱이 `/Applications` 또는 `~/Applications` 바로 아래에 있으면 그 앱을, 아니면 `/Applications`(쓰기 권한이 없으면 `~/Applications`)의 앱을 새 버전으로 교체합니다.
+- macOS 에서는 앱 이름 메뉴의 **업데이트 확인…** 으로 직접 확인할 수 있습니다. 새 버전이 있으면 바로 업데이트를 진행하고, 최신이면 현재 버전을 알려 줍니다. 변환 작업 중에는 작업이 끝난 뒤 다시 시도해 주세요.
+- 시작 시 자동 확인이 실패하면 로그만 남기지만, **업데이트 확인…** 으로 확인할 때는 실패 원인을 메시지 창으로 보여 줍니다.
 - Windows 에서는 앱이 종료된 뒤 새 버전 설치 파일을 화면 없이 실행해 설치된 폴더에 덮어 설치합니다.
 - 네트워크에 연결되어 있지 않으면 확인을 건너뛰고 현재 버전으로 실행됩니다.
 - 서버로 전송하는 정보는 없습니다. GitHub API 조회(GET)만 수행합니다.
@@ -154,7 +160,8 @@ gh release edit v<버전> --draft=false                                   # 4개
 | `src/mde/ffmpeg_cmd.py` | 출력 포맷별 인코딩 인자 |
 | `src/mde/ffmpeg_bin.py` | 내장 ffmpeg / ffprobe 경로 해석 |
 | `src/mde/updater.py` | GitHub Release 확인, 다운로드, 해시 검증, 교체·설치 스크립트 |
-| `src/mde/update_ui.py` | 시작 시 업데이트 진행 창 |
+| `src/mde/update_ui.py` | 업데이트 진행 창, 수동 업데이트 확인, macOS 첫 실행 설치 위치 정리 |
+| `src/mde/relocate.py` | macOS 응용 프로그램 폴더로 옮기기, 이전 버전 사본 찾기·휴지통 이동 |
 | `src/mde/app.py` | PySide6 UI |
 | `run.py` | 실행 진입점 |
 | `mde.spec` | PyInstaller 빌드 설정 (macOS / Windows 공용) |
