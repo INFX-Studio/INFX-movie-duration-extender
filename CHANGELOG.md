@@ -32,21 +32,20 @@
 - macOS: 실행 위치와 상관없이 업데이트됩니다. 응용 프로그램 폴더 밖에서 실행하면 응용 프로그램 폴더에 설치한 뒤 다시 실행합니다.
 - macOS: 다른 위치에 남아 있는 현재 버전 이하의 사본을 휴지통으로 옮깁니다.
 
-## Windows 빌드 시 확인할 것 (1.1.0 → 1.2.4)
+## Windows 빌드 확인 결과 (1.1.0 → 1.2.5)
 
-1.2.0 ~ 1.2.4 는 macOS 배포 파일만 릴리즈했습니다. Windows 는 1.1.0 이후 처음 빌드하므로 다음을 확인해 주세요.
+1.2.0 ~ 1.2.4 는 macOS 배포 파일만 릴리즈했고, Windows 는 1.1.0 이후 1.2.5 에서 처음 빌드했습니다. 그때 확인한 내용입니다.
 
 | 항목 | 내용 |
 | --- | --- |
-| 의존성 | `requirements.txt` 에 `certifi` 가 추가됐습니다. 빌드 전에 `.venv\Scripts\pip install -r requirements-dev.txt` 를 다시 실행해 주세요. 설치하지 않으면 앱이 `import certifi` 에서 실패합니다. |
+| 의존성 | `requirements.txt` 에 `certifi` 가 추가됐습니다. 빌드 전에 `.venv\Scripts\pip install -r requirements-dev.txt` 를 다시 실행해야 합니다. 설치하지 않으면 앱이 `import certifi` 에서 실패합니다. 1.2.5 빌드에는 `certifi` 가 포함된 것을 확인했습니다. |
 | 아이콘 | `mde.spec` 이 `assets\icon.ico` 를 실행 파일 아이콘으로, `assets\icon.png` 를 번들 데이터로 사용합니다. `installer.iss` 에 `SetupIconFile=assets\icon.ico` 가 추가됐습니다. 세 파일은 저장소에 들어 있으므로 다시 만들 필요는 없습니다. |
 | 화면 | 창 상단 배너의 아이콘, 창 오른쪽 아래 **업데이트 확인** 버튼, 제목 표시줄·작업 표시줄 아이콘이 새로 생깁니다. Windows 에서는 아직 실기 확인을 하지 않았습니다. |
-| 업데이트 | Windows 업데이트 방식(설치 파일을 조용히 덮어 설치)은 바뀌지 않았습니다. HTTPS 요청이 `certifi` CA 를 쓰도록 바뀐 것과 수동 확인이 추가된 것만 다릅니다. |
+| 업데이트 | Windows 업데이트 방식(설치 파일을 조용히 덮어 설치)은 바뀌지 않았습니다. HTTPS 요청이 `certifi` CA 를 쓰도록 바뀐 것과 수동 확인이 추가된 것만 다릅니다. 1.1.0 앱이 1.2.5 로 자동 업데이트되는지는 아직 실기 확인을 하지 않았습니다. |
 | macOS 전용 코드 | `src/mde/relocate.py` 와 `update_ui.prepare_installation` 은 macOS 에서만 동작하고 Windows 에서는 바로 넘어갑니다. |
-| 테스트 | `.venv\Scripts\pytest -q` 는 macOS 에서 127개 통과했습니다. Windows 에서는 아직 실행하지 않았습니다. |
+| 테스트 | `.venv\Scripts\pytest -q` 는 macOS 와 Windows 에서 모두 127개 통과했습니다. |
 
 ### 릴리즈 자산
 
-- v1.2.4 릴리즈에는 DMG 와 `.sha256` 만 올라가 있습니다. Windows 에서 1.2.4 로 빌드한 뒤 `gh release upload v1.2.4 dist\*-win64-setup.exe dist\*-win64-setup.exe.sha256` 로 같은 릴리즈에 추가하면 4개 자산이 맞춰집니다.
-- 설치 파일이 올라가기 전까지 Windows 1.1.0 앱의 업데이트 확인은 "자산 없음" 으로 끝나며 로그만 남습니다.
-- Windows 쪽에서 코드를 고쳐야 하면 버전을 1.2.5 로 올리고 macOS 도 함께 다시 빌드해 주세요.
+- v1.2.0 ~ v1.2.4 릴리즈에는 DMG 와 `.sha256` 만 올라가 있습니다. 그동안 Windows 1.1.0 앱의 업데이트 확인은 "자산 없음" 으로 끝나며 로그만 남았습니다.
+- v1.2.5 릴리즈부터 DMG, 설치 파일(setup.exe)과 각각의 `.sha256` 4개가 모두 올라가 있습니다.
