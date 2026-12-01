@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QRect, QSettings, Qt, QThread, Signal
-from PySide6.QtGui import QAction, QColor, QImage, QPainter, QPalette
+from PySide6.QtGui import QAction, QColor, QImage, QKeySequence, QPainter, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -413,6 +413,8 @@ class MovieDurationExtender(QWidget):
         threading.Thread(target=warmup_ffprobe, daemon=True).start()
         self._build_ui()
         self._restore_geometry()
+        # 창 닫기 단축키(macOS Cmd+W). closeEvent 를 거치므로 작업 중에는 닫히지 않습니다.
+        QShortcut(QKeySequence(QKeySequence.StandardKey.Close), self).activated.connect(self.close)
 
     # ------------------------------------------------------------------
     # UI 구성

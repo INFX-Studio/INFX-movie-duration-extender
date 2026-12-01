@@ -224,11 +224,30 @@ def _wait_for(qapp, predicate, timeout_ms=5000):
     assert predicate()
 
 
+_UPDATERS = []
+
+
+@pytest.fixture(autouse=True)
+def _join_updater_threads(qapp):
+    """테스트가 끝나기 전에 AutoUpdater 의 백그라운드 스레드를 끝내, GC 중 실행 중인 QThread 가 파괴되지 않게 합니다."""
+    from PySide6.QtCore import QThread
+
+    yield
+    for au in _UPDATERS:
+        for thread in au.findChildren(QThread):
+            thread.quit()
+            thread.wait(5000)
+    qapp.processEvents()
+    _UPDATERS.clear()
+
+
 def _frozen_updater(monkeypatch, busy=False):
     from mde import update_ui, updater
 
     monkeypatch.setattr(updater, 'installed_app_path', lambda: '/Applications/X.app')
-    return update_ui.AutoUpdater(QWidget(), 'X', is_busy=lambda: busy)
+    au = update_ui.AutoUpdater(QWidget(), 'X', is_busy=lambda: busy)
+    _UPDATERS.append(au)
+    return au
 
 
 def test_manual_check_reports_latest_version(qapp, monkeypatch, dialogs):
@@ -328,6 +347,7 @@ def test_manual_check_from_source_explains(qapp, monkeypatch, dialogs):
     called = []
     monkeypatch.setattr(updater, 'check_for_update', lambda v: called.append(v))
     au = update_ui.AutoUpdater(QWidget(), 'X')
+    _UPDATERS.append(au)
     au.check_now()
     assert called == []
     assert dialogs == [('info', '패키징된 앱이 아니므로 업데이트를 확인할 수 없습니다.')]
@@ -604,3 +624,15 @@ def test_start_connects_update_button_to_manual_check(qapp, monkeypatch, setting
     window.update_btn.click()
     assert checked == [auto_updater]
     window.close()
+
+
+def test_close_shortcut_closes_window(qapp, window):
+    from PySide6.QtGui import QKeySequence, QShortcut
+
+    close_key = QKeySequence(QKeySequence.StandardKey.Close)
+    shortcuts = [s for s in window.findChildren(QShortcut) if s.key() == close_key]
+    assert len(shortcuts) == 1
+    window.show()
+    assert window.isVisible()
+    shortcuts[0].activated.emit()
+    assert not window.isVisible()
