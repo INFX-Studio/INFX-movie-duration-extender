@@ -10,6 +10,7 @@ VERSION = re.search(r"__version__ = '([^']+)'", (ROOT / 'src/mde/__init__.py').r
 APP_NAME = 'INFX Movie Duration Extender'
 IS_WINDOWS = sys.platform == 'win32'
 EXE_SUFFIX = '.exe' if IS_WINDOWS else ''
+ICON = str(ROOT / ('assets/icon.ico' if IS_WINDOWS else 'assets/icon.icns'))
 
 a = Analysis(
     [str(ROOT / 'run.py')],
@@ -18,7 +19,7 @@ a = Analysis(
         (str(ROOT / f'vendor/ffmpeg/ffmpeg{EXE_SUFFIX}'), 'ffmpeg'),
         (str(ROOT / f'vendor/ffmpeg/ffprobe{EXE_SUFFIX}'), 'ffmpeg'),
     ],
-    datas=[],
+    datas=[(str(ROOT / 'assets/icon.png'), 'assets')],
     hiddenimports=[],
     excludes=['tkinter'],
 )
@@ -29,6 +30,7 @@ exe = EXE(
     exclude_binaries=True,
     name=APP_NAME,
     console=False,
+    icon=ICON,
     target_arch=None if IS_WINDOWS else 'arm64',
 )
 coll = COLLECT(exe, a.binaries, a.datas, name=APP_NAME)
@@ -36,6 +38,7 @@ if not IS_WINDOWS:
     app = BUNDLE(
         coll,
         name=f'{APP_NAME}.app',
+        icon=str(ROOT / 'assets/icon.icns'),
         bundle_identifier='kr.infx.movie-duration-extender',
         version=VERSION,
         info_plist={

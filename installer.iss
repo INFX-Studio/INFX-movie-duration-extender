@@ -25,6 +25,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 UninstallDisplayIcon={app}\{#AppExe}
+SetupIconFile=assets\icon.ico
 OutputDir=dist
 OutputBaseFilename=INFX-Movie-Duration-Extender-{#AppVersion}-win64-setup
 Compression=lzma2

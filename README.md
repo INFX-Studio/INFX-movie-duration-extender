@@ -169,6 +169,8 @@ gh release edit v<버전> --draft=false                                   # 4개
 | `mde.spec` | PyInstaller 빌드 설정 (macOS / Windows 공용) |
 | `scripts/build_app.sh`, `scripts/build_app.ps1` | 빌드와 DMG(macOS) / 설치 파일(Windows) 생성 |
 | `installer.iss` | Windows 설치 파일 설정 (Inno Setup) |
+| `assets/` | 앱 아이콘 원본(`icon.svg`)과 생성 파일(`icon.png`, `icon.ico`, `icon.icns`) |
+| `scripts/make_icons.py` | `assets/icon.svg` 로 앱 아이콘 파일(png, ico, icns)을 만드는 스크립트 |
 | `scripts/fetch_ffmpeg.sh`, `scripts/fetch_ffmpeg.ps1` | 내장 ffmpeg 다운로드 (출처·해시 고정) |
 
 ## 라이선스

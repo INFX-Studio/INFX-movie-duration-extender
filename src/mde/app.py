@@ -11,8 +11,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRect, QSettings, Qt, QThread, Signal
-from PySide6.QtGui import QAction, QColor, QImage, QKeySequence, QPainter, QPalette, QShortcut
+from PySide6.QtCore import QObject, QRect, QSettings, QSize, Qt, QThread, Signal
+from PySide6.QtGui import QAction, QColor, QIcon, QImage, QKeySequence, QPainter, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -112,6 +112,16 @@ QPushButton {
 QPushButton:hover { background-color: #74c7e5; }
 QPushButton:disabled { color: #637783; background-color: #3b454f; border-color: #3b454f; }
 """
+
+
+BANNER_ICON_SIZE = 46
+
+
+def _icon_path() -> Path:
+    """앱 아이콘(PNG) 경로. 패키징된 앱은 번들 안 ``assets/``, 개발 환경은 저장소의 ``assets/`` 입니다."""
+    if getattr(sys, 'frozen', False):
+        return Path(sys._MEIPASS) / 'assets' / 'icon.png'
+    return Path(__file__).resolve().parents[2] / 'assets' / 'icon.png'
 
 
 def _settings() -> QSettings:
@@ -423,15 +433,25 @@ class MovieDurationExtender(QWidget):
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
 
+        banner_row = QHBoxLayout()
+        root.addLayout(banner_row)
+        self.banner_icon = QLabel()
+        # HiDPI 에서 흐리지 않도록 화면 배율만큼 큰 pixmap 을 만듭니다.
+        size = QSize(BANNER_ICON_SIZE, BANNER_ICON_SIZE)
+        self.banner_icon.setPixmap(QIcon(str(_icon_path())).pixmap(size, self.devicePixelRatioF()))
+        banner_row.addWidget(self.banner_icon)
+        banner_text = QVBoxLayout()
+        banner_row.addLayout(banner_text, 1)
+
         title = QLabel(APP_NAME)
         title_font = title.font()
         title_font.setPointSize(title_font.pointSize() + 6)
         title_font.setBold(True)
         title.setFont(title_font)
-        root.addWidget(title)
+        banner_text.addWidget(title)
         description = QLabel(APP_DESCRIPTION)
         description.setStyleSheet('color: #9a9a9a;')
-        root.addWidget(description)
+        banner_text.addWidget(description)
 
         top_row = QHBoxLayout()
         root.addLayout(top_row)
@@ -1397,6 +1417,7 @@ def main() -> int:
     _setup_logging()
     app = QApplication(sys.argv)
     sys.excepthook = _excepthook
+    app.setWindowIcon(QIcon(str(_icon_path())))
     app.setApplicationName(APP_NAME)
     _apply_dark_theme(app)
     code, _refs = _start(sys.argv)

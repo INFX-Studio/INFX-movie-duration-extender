@@ -636,3 +636,26 @@ def test_close_shortcut_closes_window(qapp, window):
     assert window.isVisible()
     shortcuts[0].activated.emit()
     assert not window.isVisible()
+
+
+def test_icon_path_points_to_repo_asset_in_dev(monkeypatch):
+    monkeypatch.setattr(mde_app.sys, 'frozen', False, raising=False)
+    path = mde_app._icon_path()
+    assert path.name == 'icon.png' and path.parent.name == 'assets'
+    assert path.is_file()
+
+
+def test_icon_path_uses_bundle_dir_when_frozen(monkeypatch, tmp_path):
+    monkeypatch.setattr(mde_app.sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(mde_app.sys, '_MEIPASS', str(tmp_path), raising=False)
+    assert mde_app._icon_path() == tmp_path / 'assets' / 'icon.png'
+
+
+def test_banner_shows_app_icon_left_of_title(window):
+    icon = window.banner_icon
+    pixmap = icon.pixmap()
+    assert not pixmap.isNull()
+    logical = pixmap.deviceIndependentSize()
+    assert 44 <= logical.width() <= 48 and 44 <= logical.height() <= 48
+    row = window.layout().itemAt(0).layout()
+    assert row.indexOf(icon) == 0
