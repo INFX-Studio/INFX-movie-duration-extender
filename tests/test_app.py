@@ -412,20 +412,19 @@ def test_prepare_installation_does_not_relocate_twice(qapp, install_env, dialogs
     assert install_env['relocated'] == [] and install_env['trashed'] == []
 
 
-def test_prepare_installation_after_relocation_notifies_and_cleans_up(qapp, install_env, dialogs, caplog):
+def test_prepare_installation_after_relocation_cleans_up_without_dialogs(qapp, install_env, dialogs, caplog):
     from mde import update_ui
 
     install_env['set_bundle']('/Applications/X.app')
-    with caplog.at_level('WARNING'):
+    with caplog.at_level('INFO'):
         assert update_ui.prepare_installation(
             QWidget(), 'X', ['app', '--relocated'], log_file='app.log', trash=install_env['trash']
         )
     assert install_env['relocated'] == []
     assert install_env['trashed'] == ['/Users/me/Downloads/X.app', '/Users/me/Desktop/X.app']
-    assert [kind for kind, _ in dialogs] == ['info', 'info']
-    assert '응용 프로그램 폴더에 설치했습니다' in dialogs[0][1]
-    assert '이전 버전 1개를 휴지통으로 옮겼습니다' in dialogs[1][1]
-    assert '/Users/me/Desktop/X.app' in caplog.text
+    assert dialogs == []
+    assert '/Applications/X.app' in caplog.text  # 설치 위치는 로그로 남깁니다.
+    assert '/Users/me/Downloads/X.app' in caplog.text and '/Users/me/Desktop/X.app' in caplog.text
 
 
 def test_prepare_installation_without_old_copies_is_silent(qapp, install_env, dialogs, monkeypatch):
@@ -574,3 +573,34 @@ def test_prepare_installation_running_check_failure_shows_error(qapp, install_en
     assert '응용 프로그램 폴더에 설치하지 못했습니다' in error_boxes[0]['text']
     assert 'ps failed' in error_boxes[0]['detail']
     assert install_env['relocated'] == []
+
+
+def test_update_button_is_in_bottom_row_and_disabled_while_running(window):
+    btn = window.update_btn
+    assert btn.text() == '업데이트 확인'
+    assert btn.minimumHeight() == 36
+    assert btn.styleSheet() == ''
+    layout = window.start_btn.parentWidget().layout()
+    row = next(
+        layout.itemAt(i).layout()
+        for i in range(layout.count())
+        if layout.itemAt(i).layout() is not None and layout.itemAt(i).layout().indexOf(window.start_btn) >= 0
+    )
+    assert row.indexOf(btn) == row.indexOf(window.start_btn) - 1
+    window._set_controls_enabled(False)
+    assert not btn.isEnabled()
+    window._set_controls_enabled(True)
+    assert btn.isEnabled()
+
+
+def test_start_connects_update_button_to_manual_check(qapp, monkeypatch, settings_path, error_boxes):
+    monkeypatch.setattr(mde_app, 'prepare_installation', lambda *a, **k: True)
+    monkeypatch.setattr(mde_app.AutoUpdater, 'start', lambda self: None)
+    checked = []
+    monkeypatch.setattr(mde_app.AutoUpdater, 'check_now', lambda self: checked.append(self))
+    code, refs = mde_app._start(['app'])
+    assert code is None
+    window, auto_updater = refs[0], refs[1]
+    window.update_btn.click()
+    assert checked == [auto_updater]
+    window.close()

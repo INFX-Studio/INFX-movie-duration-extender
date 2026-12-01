@@ -205,7 +205,7 @@ def prepare_installation(
       정식 위치의 앱이 실행 중이면 덮어쓰지 않고 그 앱을 앞으로 가져옵니다.
       정식 위치에 더 높은 버전이 있으면 덮어쓰지 않고 그 앱을 실행합니다.
       옮기기에 실패하면 오류창을 표시하고 현재 위치에서 계속 실행합니다.
-    - `--relocated` 로 다시 실행된 경우 옮기기를 반복하지 않고 설치 안내를 표시합니다.
+    - `--relocated` 로 다시 실행된 경우 옮기기를 반복하지 않습니다.
     - 정식 위치에서 실행 중이면 다른 위치의 이전 버전 사본을 휴지통으로 옮깁니다.
       Spotlight 검색에 실패하면 정리를 건너뛰고 로그만 남깁니다.
     """
@@ -233,9 +233,7 @@ def prepare_installation(
             return True
         return False
     if relocated:
-        QMessageBox.information(
-            parent, app_name, f'응용 프로그램 폴더에 설치했습니다.\n{bundle}\n\n앞으로는 이 위치의 앱을 실행해 주세요.'
-        )
+        log.info('응용 프로그램 폴더에 설치했습니다: %s', bundle)
     try:
         found = relocate.find_bundles()
     except Exception:  # 이전 버전 정리는 앱 사용에 필요하지 않습니다.
@@ -247,6 +245,4 @@ def prepare_installation(
         log.info('이전 버전을 휴지통으로 옮겼습니다: %s', path)
     for path in failed:
         log.warning('이전 버전을 휴지통으로 옮기지 못했습니다: %s', path)
-    if moved:
-        QMessageBox.information(parent, app_name, f'이전 버전 {len(moved)}개를 휴지통으로 옮겼습니다.')
     return True

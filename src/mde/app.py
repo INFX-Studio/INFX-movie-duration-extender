@@ -501,6 +501,10 @@ class MovieDurationExtender(QWidget):
         bottom_row.addWidget(self.summary_label)
         bottom_row.addStretch()
 
+        self.update_btn = QPushButton('업데이트 확인')
+        self.update_btn.setMinimumHeight(36)
+        bottom_row.addWidget(self.update_btn)
+
         self.start_btn = QPushButton('시작')
         self.start_btn.setMinimumSize(140, 36)
         self.start_btn.setStyleSheet(PRIMARY_BUTTON_STYLE)
@@ -1284,6 +1288,7 @@ class MovieDurationExtender(QWidget):
             self.apply_target_btn,
             self.global_target,
             self.start_btn,
+            self.update_btn,
             self.table,
             self.panel,
         ):
@@ -1377,6 +1382,7 @@ def _start(argv: list[str]) -> tuple[int | None, tuple]:
     auto_updater = menubar = None
     try:
         auto_updater = AutoUpdater(window, APP_NAME, is_busy=window._is_running)
+        window.update_btn.clicked.connect(auto_updater.check_now)
         # 메뉴 막대가 해제되지 않도록 참조를 돌려줍니다.
         menubar = _create_menu_bar(auto_updater.check_now)
         auto_updater.start()
