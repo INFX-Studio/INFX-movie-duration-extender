@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import os
 import plistlib
+import posixpath
 import shutil
 import subprocess
 from collections.abc import Callable, Iterable
@@ -90,7 +91,7 @@ def launch(target: str, run: Callable = subprocess.run) -> None:
 def is_running(target: str, run: Callable = subprocess.run) -> bool:
     """target 번들의 실행 파일로 실행 중인 다른 프로세스가 있는지 확인합니다."""
     result = run(['ps', '-axo', 'pid=,comm='], capture_output=True, text=True, check=True)
-    prefix = os.path.join(target, 'Contents', 'MacOS', '')
+    prefix = posixpath.join(target, 'Contents', 'MacOS', '')
     me = os.getpid()
     for line in result.stdout.splitlines():
         pid, _, command = line.strip().partition(' ')

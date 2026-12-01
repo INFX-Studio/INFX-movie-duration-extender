@@ -108,6 +108,7 @@ def home(monkeypatch, tmp_path):
     home = tmp_path / 'home'
     home.mkdir()
     monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('USERPROFILE', str(home))  # Windows 의 expanduser 는 USERPROFILE 을 봅니다.
     return home
 
 

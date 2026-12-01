@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import os
+import posixpath
 import re
 import ssl
 import stat
@@ -151,7 +152,7 @@ def verify_sha256(path: str, expected: str) -> None:
 
 def canonical_dirs() -> list[str]:
     """macOS 정식 설치 위치(응용 프로그램 폴더)."""
-    return ['/Applications', os.path.join(os.path.expanduser('~'), 'Applications')]
+    return ['/Applications', posixpath.join(os.path.expanduser('~'), 'Applications')]
 
 
 def running_bundle_path() -> str | None:
@@ -181,7 +182,7 @@ def mac_target_path(bundle: str) -> str:
         return bundle
     name = PurePosixPath(bundle).name
     system_dir, user_dir = canonical_dirs()
-    return os.path.join(system_dir if _can_write(system_dir) else user_dir, name)
+    return posixpath.join(system_dir if _can_write(system_dir) else user_dir, name)
 
 
 def installed_app_path() -> str | None:
