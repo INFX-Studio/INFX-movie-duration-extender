@@ -373,6 +373,7 @@ def install_env(monkeypatch):
     monkeypatch.setattr(updater, 'mac_target_path', lambda bundle: '/Applications/X.app')
     monkeypatch.setattr(relocate, 'relocate', lambda bundle, target: env['relocated'].append((bundle, target)))
     monkeypatch.setattr(relocate, 'newer_installed', lambda target, version: False)
+    monkeypatch.setattr(relocate, 'is_running', lambda target: False)
     monkeypatch.setattr(relocate, 'find_bundles', lambda: ['/Users/me/Downloads/X.app', '/Users/me/Desktop/X.app'])
     monkeypatch.setattr(relocate, 'old_copies', lambda paths, me, version: list(paths))
 
@@ -548,3 +549,28 @@ def test_prepare_installation_skips_cleanup_when_mdfind_fails(qapp, install_env,
         assert update_ui.prepare_installation(QWidget(), 'X', ['app'], log_file='app.log', trash=install_env['trash'])
     assert install_env['trashed'] == [] and dialogs == []
     assert 'mdfind missing' in caplog.text
+
+
+def test_prepare_installation_activates_running_installed_copy(qapp, install_env, dialogs, monkeypatch):
+    from mde import relocate, update_ui
+
+    activated, launched = [], []
+    monkeypatch.setattr(relocate, 'is_running', lambda target: True)
+    monkeypatch.setattr(relocate, 'activate', lambda target: activated.append(target))
+    monkeypatch.setattr(relocate, 'newer_installed', lambda target, version: _raise(AssertionError('not reached')))
+    monkeypatch.setattr(relocate, 'launch', lambda target: launched.append(target))
+    install_env['set_bundle']('/Volumes/INFX/X.app')
+    assert not update_ui.prepare_installation(QWidget(), 'X', ['app'], log_file='app.log', trash=install_env['trash'])
+    assert activated == ['/Applications/X.app']
+    assert launched == [] and install_env['relocated'] == []
+
+
+def test_prepare_installation_running_check_failure_shows_error(qapp, install_env, dialogs, error_boxes, monkeypatch):
+    from mde import relocate, update_ui
+
+    monkeypatch.setattr(relocate, 'is_running', lambda target: _raise(OSError('ps failed')))
+    install_env['set_bundle']('/Volumes/INFX/X.app')
+    assert update_ui.prepare_installation(QWidget(), 'X', ['app'], log_file='app.log', trash=install_env['trash'])
+    assert '응용 프로그램 폴더에 설치하지 못했습니다' in error_boxes[0]['text']
+    assert 'ps failed' in error_boxes[0]['detail']
+    assert install_env['relocated'] == []

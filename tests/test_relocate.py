@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import plistlib
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -165,3 +167,109 @@ def test_move_to_trash_reports_moved_and_failed():
     assert trashed == ['/a.app', '/b.app', '/c.app']
     assert moved == ['/a.app', '/c.app']
     assert failed == ['/b.app']
+
+
+def _ps_output(*lines):
+    return lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout='\n'.join(lines) + '\n')
+
+
+def test_is_running_detects_other_process_of_target():
+    target = f'/Applications/{APP}'
+    calls = []
+    out = _ps_output('    1 /sbin/launchd', f'  4321 {target}/Contents/MacOS/INFX Movie Duration Extender')
+
+    def run(cmd, **kw):
+        calls.append((cmd, kw))
+        return out(cmd, **kw)
+
+    assert relocate.is_running(target, run=run)
+    cmd, kw = calls[0]
+    assert cmd == ['ps', '-axo', 'pid=,comm=']
+    assert kw['capture_output'] and kw['text'] and kw['check']
+
+
+def test_is_running_ignores_self_and_other_bundles():
+    target = f'/Applications/{APP}'
+    run = _ps_output(
+        f'{os.getpid()} {target}/Contents/MacOS/INFX Movie Duration Extender',
+        f'  77 /Applications/Other {APP}/Contents/MacOS/X',
+        f'  78 /Volumes/INFX/{APP}/Contents/MacOS/X',
+    )
+    assert not relocate.is_running(target, run=run)
+
+
+def test_activate_opens_without_new_instance():
+    calls = []
+    relocate.activate('/Applications/X.app', run=lambda cmd, **kw: calls.append((cmd, kw)))
+    assert calls == [(['open', '/Applications/X.app'], {'check': True})]
+
+
+def _old_target(tmp_path):
+    source = _make_bundle(tmp_path / 'Downloads' / APP, '1.1.0')
+    target = tmp_path / 'Applications' / APP
+    _make_bundle(target, '1.0.0')
+    return source, target, Path(f'{target}.old')
+
+
+def test_relocate_restores_backup_left_by_failed_run(tmp_path):
+    source, target, backup = _old_target(tmp_path)
+    target.rename(backup)
+    with pytest.raises(subprocess.CalledProcessError):
+        relocate.relocate(source, str(target), run=_FakeRun(fail_on='ditto'))
+    assert relocate.bundle_version(str(target)) == '1.0.0'
+    assert not backup.exists()
+
+
+def test_relocate_removes_stale_backup_when_target_exists(tmp_path):
+    source, target, backup = _old_target(tmp_path)
+    _make_bundle(backup, '0.9.0')
+    with pytest.raises(subprocess.CalledProcessError):
+        relocate.relocate(source, str(target), run=_FakeRun(fail_on='ditto'))
+    assert relocate.bundle_version(str(target)) == '1.0.0'
+    assert not backup.exists()
+
+
+def test_relocate_success_removes_backup(tmp_path):
+    source, target, backup = _old_target(tmp_path)
+    run = _FakeRun()
+    relocate.relocate(source, str(target), run=run)
+    assert (target / 'copied.txt').exists()
+    assert not backup.exists() and not Path(f'{target}.new').exists()
+    assert run.calls[-1][0] == ['open', '-n', str(target), '--args', '--relocated']
+
+
+def test_relocate_restores_backup_when_final_rename_fails(tmp_path, monkeypatch):
+    source, target, backup = _old_target(tmp_path)
+    staging = f'{target}.new'
+    real_rename = os.rename
+
+    def rename(src, dst):
+        if str(src) == staging:
+            raise OSError('rename failed')
+        real_rename(src, dst)
+
+    monkeypatch.setattr(relocate.os, 'rename', rename)
+    run = _FakeRun()
+    with pytest.raises(OSError, match='rename failed'):
+        relocate.relocate(source, str(target), run=run)
+    assert relocate.bundle_version(str(target)) == '1.0.0'
+    assert not backup.exists()
+    assert 'open' not in [cmd[0] for cmd, _ in run.calls]
+
+
+def test_relocate_backup_removal_failure_only_warns(tmp_path, monkeypatch, caplog):
+    source, target, backup = _old_target(tmp_path)
+    real_rmtree = shutil.rmtree
+
+    def rmtree(path, *args, **kwargs):
+        if str(path) == str(backup):
+            raise OSError('busy')
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(relocate.shutil, 'rmtree', rmtree)
+    run = _FakeRun()
+    with caplog.at_level('WARNING'):
+        relocate.relocate(source, str(target), run=run)
+    assert (target / 'copied.txt').exists()
+    assert str(backup) in caplog.text
+    assert run.calls[-1][0][0] == 'open'

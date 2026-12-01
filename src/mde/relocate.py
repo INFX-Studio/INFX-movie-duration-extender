@@ -87,13 +87,37 @@ def launch(target: str, run: Callable = subprocess.run) -> None:
     run(['open', '-n', target], check=True)
 
 
+def is_running(target: str, run: Callable = subprocess.run) -> bool:
+    """target 번들의 실행 파일로 실행 중인 다른 프로세스가 있는지 확인합니다."""
+    result = run(['ps', '-axo', 'pid=,comm='], capture_output=True, text=True, check=True)
+    prefix = os.path.join(target, 'Contents', 'MacOS', '')
+    me = os.getpid()
+    for line in result.stdout.splitlines():
+        pid, _, command = line.strip().partition(' ')
+        if command.lstrip().startswith(prefix) and int(pid) != me:
+            return True
+    return False
+
+
+def activate(target: str, run: Callable = subprocess.run) -> None:
+    """이미 실행 중인 target 앱을 앞으로 가져옵니다. 호출 측은 곧바로 종료해야 합니다."""
+    run(['open', target], check=True)
+
+
 def relocate(bundle: str, target: str, run: Callable = subprocess.run) -> None:
     """번들을 target 으로 복사하고 격리 속성을 지운 뒤 복사본을 다시 실행합니다. 호출 측은 곧바로 종료해야 합니다.
 
-    `<target>.new` 로 먼저 복사하므로 복사에 실패해도 기존 번들은 그대로 남습니다.
+    `<target>.new` 로 먼저 복사하고, 기존 번들은 `<target>.old` 로 옮겨 두었다가 교체가 끝나면 지웁니다.
+    중간에 실패하면 기존 번들을 되돌리고, 이전 실행이 남긴 `.old` 는 다음 실행 때 되살리거나 지웁니다.
     """
     staging = f'{target}.new'
+    backup = f'{target}.old'
     os.makedirs(os.path.dirname(target), exist_ok=True)
+    if os.path.exists(backup):
+        if os.path.exists(target):
+            shutil.rmtree(backup)
+        else:
+            os.rename(backup, target)
     if os.path.exists(staging):
         shutil.rmtree(staging)
     try:
@@ -104,8 +128,18 @@ def relocate(bundle: str, target: str, run: Callable = subprocess.run) -> None:
         shutil.rmtree(staging, ignore_errors=True)
         raise
     if os.path.exists(target):
-        shutil.rmtree(target)
-    os.rename(staging, target)
+        os.rename(target, backup)
+    try:
+        os.rename(staging, target)
+    except Exception:
+        if os.path.exists(backup):
+            os.rename(backup, target)
+        raise
+    if os.path.exists(backup):
+        try:
+            shutil.rmtree(backup)
+        except Exception:  # 설치는 끝났으므로 남은 백업은 다음 실행 때 지웁니다.
+            log.warning('이전 번들 백업을 지우지 못했습니다: %s', backup, exc_info=True)
     run(['open', '-n', target, '--args', RELOCATED_ARG], check=True)
 
 

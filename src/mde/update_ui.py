@@ -202,6 +202,7 @@ def prepare_installation(
     """macOS 첫 실행 시 설치 위치를 정리합니다. False 를 돌려주면 호출 측은 앱을 종료해야 합니다.
 
     - 정식 위치가 아니면 정식 위치로 복사한 사본을 다시 실행하고 False 를 돌려줍니다.
+      정식 위치의 앱이 실행 중이면 덮어쓰지 않고 그 앱을 앞으로 가져옵니다.
       정식 위치에 더 높은 버전이 있으면 덮어쓰지 않고 그 앱을 실행합니다.
       옮기기에 실패하면 오류창을 표시하고 현재 위치에서 계속 실행합니다.
     - `--relocated` 로 다시 실행된 경우 옮기기를 반복하지 않고 설치 안내를 표시합니다.
@@ -217,7 +218,10 @@ def prepare_installation(
             return True
         target = updater.mac_target_path(bundle)
         try:
-            if relocate.newer_installed(target, __version__):
+            if relocate.is_running(target):
+                log.info('%s 의 앱이 이미 실행 중이므로 덮어쓰지 않고 그 앱을 앞으로 가져옵니다.', target)
+                relocate.activate(target)
+            elif relocate.newer_installed(target, __version__):
                 log.info('%s 에 더 높은 버전이 있으므로 그 앱을 실행합니다.', target)
                 relocate.launch(target)
             else:
