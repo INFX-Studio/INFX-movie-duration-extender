@@ -26,6 +26,7 @@ def _video_info(path: str = '/data/shot.mov', fps: float = 24.0, frames: int = 4
         duration_seconds=frames / fps,
         width=1920,
         height=1080,
+        pix_fmt='yuv422p10le',
     )
 
 
@@ -96,7 +97,8 @@ def test_sequence_convert_command_with_resize(tmp_path):
         resize=ResizeSpec(1280, 720),
     )
     assert cmd.count('-vf') == 1
-    assert cmd[cmd.index('-vf') + 1] == PAD_720
+    # 이미지 → MP4 는 리사이즈 뒤에 컬러 관리 필터(BT.709 YUV 변환)가 붙습니다.
+    assert cmd[cmd.index('-vf') + 1] == f'{PAD_720},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p'
 
 
 def test_extend_media_sequence_same_format_with_resize_uses_ffmpeg(monkeypatch, tmp_path):
@@ -126,15 +128,6 @@ def test_probe_video_reads_size(monkeypatch):
     monkeypatch.setattr(core.subprocess, 'run', _fake_run(json.dumps({'streams': [stream]})))
     info = core.probe_video('/data/a.mov', ffprobe_bin='ffprobe')
     assert (info.width, info.height) == (1920, 1080)
-
-
-def test_probe_image_size(monkeypatch):
-    monkeypatch.setattr(core.subprocess, 'run', _fake_run(json.dumps({'streams': [{'width': 64, 'height': 32}]})))
-    assert core.probe_image_size('/data/a.png', ffprobe_bin='ffprobe') == (64, 32)
-
-
-def test_probe_image_size_failure_returns_zero(tmp_path):
-    assert core.probe_image_size(str(tmp_path / 'a.png'), ffprobe_bin=str(tmp_path / 'no_ffprobe')) == (0, 0)
 
 
 def test_extract_preview_frame_sequence(tmp_path):

@@ -1,2 +1,3 @@
 PySide6-Essentials==6.12.0
 certifi==2026.10.23
+shotgun-api3==3.10.5

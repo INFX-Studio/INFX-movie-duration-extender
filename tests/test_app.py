@@ -659,3 +659,321 @@ def test_banner_shows_app_icon_left_of_title(window):
     assert 44 <= logical.width() <= 48 and 44 <= logical.height() <= 48
     row = window.layout().itemAt(0).layout()
     assert row.indexOf(icon) == 0
+
+
+# ----------------------------------------------------------------------
+# ORG 맞춤 (ShotGrid 로그인·조회)
+# ----------------------------------------------------------------------
+
+ORG = mde_app.OrgInfo('NAM_0010', 'NAM_0010_org_v003', 1001, 1125, 24.0)
+
+
+@pytest.fixture
+def shotgrid_env(monkeypatch):
+    """브라우저 승인·ShotGrid 접속·조회를 가짜로 바꿉니다. 실제 ShotGrid 와 브라우저는 쓰지 않습니다.
+
+    poll_results 에 넣은 값을 폴링마다 차례로 돌려주고(예외면 raise), 다 쓰면 승인 전(None)을 돌려줍니다.
+    """
+    env = {
+        'requests': 0, 'polls': [], 'connect': [], 'lookups': [], 'opened': [], 'result': ORG,
+        'request_error': None, 'connect_error': None,
+        'poll_results': [None, mde_app.shotgrid.AppSession('artist', 'TOKEN')],
+    }
+
+    def fake_request():
+        env['requests'] += 1
+        if env['request_error'] is not None:
+            raise env['request_error']
+        return mde_app.shotgrid.AppSessionRequest('req-1', 'https://infx.shotgrid.autodesk.com/approve/req-1')
+
+    def fake_poll(request_id):
+        env['polls'].append(request_id)
+        result = env['poll_results'].pop(0) if env['poll_results'] else None
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def fake_connect(token):
+        env['connect'].append(token)
+        if env['connect_error'] is not None:
+            raise env['connect_error']
+        return 'SG'
+
+    def fake_find(sg, path):
+        env['lookups'].append(('path', sg, path))
+        if isinstance(env['result'], Exception):
+            raise env['result']
+        return env['result']
+
+    def fake_find_by_code(sg, shot_code):
+        env['lookups'].append(('code', sg, shot_code))
+        return ORG
+
+    monkeypatch.setattr(mde_app, 'LOGIN_POLL_SECONDS', 0.01)
+    monkeypatch.setattr(mde_app, 'LOGIN_TIMEOUT_SECONDS', 5.0)
+    monkeypatch.setattr(mde_app.shotgrid, 'request_app_session', fake_request)
+    monkeypatch.setattr(mde_app.shotgrid, 'poll_app_session', fake_poll)
+    monkeypatch.setattr(mde_app.shotgrid, 'connect_with_token', fake_connect)
+    monkeypatch.setattr(mde_app.shotgrid, 'find_org_info', fake_find)
+    monkeypatch.setattr(mde_app.shotgrid, 'find_org_info_by_shot_code', fake_find_by_code)
+    monkeypatch.setattr(mde_app.QDesktopServices, 'openUrl', lambda url: env['opened'].append(url.toString()))
+    return env
+
+
+def _browser_login(qapp, window):
+    """로그인 창에서 '브라우저에서 로그인'을 누르고 승인될 때까지 기다립니다."""
+    if window._login_dialog is None:
+        window._login()
+    dialog = window._login_dialog
+    dialog.login_btn.click()
+    _wait_for(qapp, lambda: window._sg is not None)
+    return dialog
+
+
+def _org_button(window, row=0):
+    return window.table.cellWidget(row, window.COL_ORG)
+
+
+def test_org_column_shows_login_before_login(window, tmp_path, shotgrid_env):
+    _make_sequence(tmp_path)
+    window._add_paths([str(tmp_path)])
+    headers = [window.table.horizontalHeaderItem(i).text() for i in range(window.table.columnCount())]
+    assert headers == ['입력', '원본', 'ORG', '결과', '출력', '상태']
+    button = _org_button(window)
+    assert button.text() == '로그인' and button.isEnabled()
+    assert shotgrid_env['requests'] == 0 and shotgrid_env['lookups'] == []
+    assert window.table.textElideMode() == mde_app.Qt.TextElideMode.ElideLeft
+    assert window.remove_btn.styleSheet() == window.clear_btn.styleSheet() == mde_app.DANGER_BUTTON_STYLE
+    assert window.apply_target_btn.styleSheet() == mde_app.APPLY_BUTTON_STYLE
+
+
+def test_login_then_lookup_and_apply_org(qapp, window, tmp_path, shotgrid_env, settings_path):
+    _make_sequence(tmp_path)
+    window._add_paths([str(tmp_path)])
+    _org_button(window).click()
+    dialog = window._login_dialog
+    assert dialog.isVisible()
+    _browser_login(qapp, window)
+    assert shotgrid_env['opened'] == ['https://infx.shotgrid.autodesk.com/approve/req-1']
+    assert shotgrid_env['polls'] == ['req-1', 'req-1']
+    assert shotgrid_env['connect'] == ['TOKEN']
+    assert not dialog.isVisible() and window._login_dialog is None
+    _wait_for(qapp, lambda: _org_button(window).text() == 'ORG 125f')
+    assert shotgrid_env['lookups'] == [('path', 'SG', window._rows[0].info.path)]
+    # 로그아웃할 때까지 유지하도록 session token 을 저장합니다.
+    assert mde_app._settings().value('shotgrid/session_token') == 'TOKEN'
+
+    _org_button(window).click()
+    state = window._rows[0]
+    assert state.org_fit
+    assert _org_button(window).text() == 'ORG 125f · 적용'
+    assert _org_button(window).styleSheet() == mde_app.ORG_APPLIED_BUTTON_STYLE
+    assert window.table.item(0, window.COL_RESULT).text() == 'PNG · ORG 125f · 24fps · 원본 크기'
+    assert state.output_path == str(tmp_path / 'shot_org125f' / 'shot.%04d.png')
+    assert _status(window) == '대기'
+
+    window.table.selectRow(0)
+    assert window.sg_login_label.text() == 'artist 로그인됨'
+    assert window.frames_label.text().startswith('= ORG 125프레임 · 24fps')
+    window.target_spin.setValue(12.0)
+    assert not state.org_fit
+    assert _org_button(window).text() == 'ORG 125f'
+
+
+def test_rows_added_after_login_are_looked_up(qapp, window, tmp_path, shotgrid_env):
+    _browser_login(qapp, window)
+    _make_sequence(tmp_path)
+    window._add_paths([str(tmp_path)])
+    _wait_for(qapp, lambda: window._rows[0].org == ORG)
+
+
+def test_not_found_row_accepts_shot_code(qapp, window, tmp_path, shotgrid_env, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog
+
+    shotgrid_env['result'] = mde_app.MediaDurationError('파일 이름에서 ShotGrid 샷을 찾지 못했습니다.')
+    _make_sequence(tmp_path)
+    window._add_paths([str(tmp_path)])
+    _browser_login(qapp, window)
+    _wait_for(qapp, lambda: _org_button(window).text() == '없음')
+    assert _org_button(window).isEnabled()
+    assert '샷을 찾지 못했습니다' in _org_button(window).toolTip()
+
+    monkeypatch.setattr(QInputDialog, 'getText', lambda *a, **k: (' NAM_0010 ', True))
+    _org_button(window).click()
+    _wait_for(qapp, lambda: window._rows[0].org == ORG)
+    assert shotgrid_env['lookups'][-1] == ('code', 'SG', 'NAM_0010')
+
+
+def test_start_passes_org_and_fps_mode_to_worker(qapp, window, tmp_path, shotgrid_env, monkeypatch):
+    calls = []
+    monkeypatch.setattr(mde_app, 'extend_media', lambda *a, **k: calls.append(k))
+    _make_sequence(tmp_path)
+    window._add_paths([str(tmp_path)])
+    _browser_login(qapp, window)
+    _wait_for(qapp, lambda: window._rows[0].org == ORG)
+    window.table.selectRow(0)
+    window.org_length_btn.click()
+    window.fps_mode_combo.setCurrentIndex(window.fps_mode_combo.findData(mde_app.FPS_MODE_TIME))
+    window._start()
+    _wait_until_idle(qapp, window)
+    assert calls == [{'resize': None, 'org': ORG, 'fps_mode': mde_app.FPS_MODE_TIME}]
+
+
+def test_login_dialog_waits_for_browser_without_blocking(qapp, window, shotgrid_env):
+    shotgrid_env['poll_results'] = []
+    window._login()
+    dialog = window._login_dialog
+    assert dialog.login_btn.text() == '브라우저에서 로그인'
+    assert not hasattr(dialog, 'remember_check')
+    dialog.login_btn.click()
+    assert not dialog.login_btn.isEnabled()
+    assert dialog.status_label.text() == '브라우저에서 승인해 주세요…'
+    _wait_for(qapp, lambda: len(shotgrid_env['polls']) >= 3)
+    assert window._sg is None and dialog.isVisible()
+
+
+def test_login_timeout_is_shown_in_dialog_without_popup(qapp, window, shotgrid_env, monkeypatch):
+    monkeypatch.setattr(mde_app, 'LOGIN_TIMEOUT_SECONDS', 0.05)
+    shotgrid_env['poll_results'] = []
+    window._login()
+    dialog = window._login_dialog
+    dialog.login_btn.click()
+    _wait_for(qapp, lambda: dialog.login_btn.isEnabled())
+    assert '시간이 지났습니다' in dialog.status_label.text()
+    assert window._sg is None and dialog.isVisible() and window.messages == []
+
+
+@pytest.mark.parametrize(
+    'where, error, expected',
+    [
+        ('request', mde_app.shotgrid.ShotGridLoginError('브라우저 승인 로그인이 꺼져 있습니다.'), '꺼져 있습니다'),
+        ('request', OSError('network down'), 'network down'),
+        ('poll', mde_app.shotgrid.ShotGridLoginError('거부되었거나 만료되었습니다.'), '거부되었거나 만료되었습니다.'),
+    ],
+)
+def test_login_failure_is_shown_in_dialog(qapp, window, shotgrid_env, where, error, expected):
+    if where == 'request':
+        shotgrid_env['request_error'] = error
+    else:
+        shotgrid_env['poll_results'] = [error]
+    window._login()
+    dialog = window._login_dialog
+    dialog.login_btn.click()
+    _wait_for(qapp, lambda: expected in dialog.status_label.text())
+    assert dialog.login_btn.isEnabled() and dialog.isVisible()
+    assert window._sg is None and window.messages == []
+
+    # 다시 누르면 새 요청으로 로그인할 수 있습니다.
+    shotgrid_env['request_error'] = None
+    shotgrid_env['poll_results'] = [mde_app.shotgrid.AppSession('artist', 'TOKEN')]
+    _browser_login(qapp, window)
+    assert window._sg == 'SG'
+
+
+def test_closing_login_dialog_stops_polling(qapp, window, shotgrid_env):
+    import time
+
+    shotgrid_env['poll_results'] = []
+    window._login()
+    dialog = window._login_dialog
+    dialog.login_btn.click()
+    _wait_for(qapp, lambda: shotgrid_env['polls'])
+    closed = []
+    window.close = lambda: closed.append(True)
+    dialog.reject()
+    assert not dialog.isVisible() and window._login_dialog is None
+    # 로그인은 필수라서 로그인 창을 닫으면 앱(메인 창)도 닫습니다.
+    assert closed == [True]
+    time.sleep(0.05)
+    count = len(shotgrid_env['polls'])
+    time.sleep(0.1)
+    qapp.processEvents()
+    assert len(shotgrid_env['polls']) == count
+    assert window._sg is None
+
+
+def test_login_saves_token_and_restores_on_start(qapp, window, shotgrid_env):
+    _browser_login(qapp, window)
+    settings = mde_app._settings()
+    assert settings.value('shotgrid/login') == 'artist'
+    assert settings.value('shotgrid/session_token') == 'TOKEN'
+
+    restarted = mde_app.MovieDurationExtender()
+    try:
+        restarted.start_shotgrid_login()
+        _wait_for(qapp, lambda: restarted._sg == 'SG')
+        assert shotgrid_env['connect'] == ['TOKEN', 'TOKEN']
+        assert restarted._login_dialog is None
+        assert restarted.sg_login_label.text() == 'artist 로그인됨'
+    finally:
+        restarted.close()
+
+
+def test_start_with_expired_token_clears_it_and_shows_login(qapp, window, shotgrid_env):
+    settings = mde_app._settings()
+    settings.setValue('shotgrid/login', 'artist')
+    settings.setValue('shotgrid/session_token', 'OLD')
+    shotgrid_env['connect_error'] = mde_app.shotgrid.AuthenticationFault('expired')
+    window.start_shotgrid_login()
+    _wait_for(qapp, lambda: window._login_dialog is not None)
+    assert window._login_dialog.isVisible() and window._sg is None
+    assert shotgrid_env['connect'] == ['OLD']
+    assert mde_app._settings().value('shotgrid/session_token') is None
+
+
+def test_start_without_token_shows_login(qapp, window, shotgrid_env):
+    window.start_shotgrid_login()
+    assert window._login_dialog is not None and window._login_dialog.isVisible()
+    assert shotgrid_env['connect'] == [] and shotgrid_env['requests'] == 0
+    # 건너뛰기 버튼은 없습니다.
+    assert not hasattr(window._login_dialog, 'skip_btn')
+
+
+def test_logout_reopens_login_dialog(qapp, window, shotgrid_env):
+    _browser_login(qapp, window)
+    assert window._login_dialog is None
+    window._logout()
+    assert window._sg is None
+    assert window._login_dialog is not None and window._login_dialog.isVisible()
+
+
+def test_closing_main_window_with_login_dialog_does_not_recurse(qapp, shotgrid_env):
+    window = mde_app.MovieDurationExtender()
+    window._login()
+    dialog = window._login_dialog
+    window.close()
+    assert not dialog.isVisible() and window._login_dialog is None
+
+
+def test_logout_resets_org_and_saved_login(qapp, window, tmp_path, shotgrid_env):
+    _make_sequence(tmp_path)
+    window._add_paths([str(tmp_path)])
+    _browser_login(qapp, window)
+    _wait_for(qapp, lambda: window._rows[0].org == ORG)
+    _org_button(window).click()
+    window.table.selectRow(0)
+    assert window.sg_login_btn.isHidden() and not window.sg_logout_btn.isHidden()
+
+    window.sg_logout_btn.click()
+    state = window._rows[0]
+    assert window._sg is None
+    assert state.org is None and not state.org_fit and state.org_status == mde_app.ORG_LOGIN_TEXT
+    assert _org_button(window).text() == '로그인'
+    # ORG 맞춤만 풀고 목표 길이는 ORG 길이(초)로 둡니다.
+    assert window.table.item(0, window.COL_RESULT).text() == 'PNG · 5.208초 · 원본 크기'
+    assert window.sg_login_label.text() == 'ShotGrid 로그인 전'
+    assert not window.sg_login_btn.isHidden() and window.sg_logout_btn.isHidden()
+    settings = mde_app._settings()
+    assert settings.value('shotgrid/session_token') is None and settings.value('shotgrid/login') is None
+
+
+def test_expired_token_during_lookup_logs_out(qapp, window, tmp_path, shotgrid_env):
+    _make_sequence(tmp_path)
+    window._add_paths([str(tmp_path)])
+    shotgrid_env['result'] = mde_app.shotgrid.AuthenticationFault('expired')
+    _browser_login(qapp, window)
+    _wait_for(qapp, lambda: window._sg is None)
+    assert window.sg_login_label.text() == '로그인이 만료되었습니다. 다시 로그인해 주세요.'
+    assert _org_button(window).text() == '로그인'
+    assert mde_app._settings().value('shotgrid/session_token') is None
+    assert window.messages == []

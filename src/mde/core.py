@@ -16,7 +16,22 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .ffmpeg_bin import ffmpeg_path, ffprobe_path
-from .ffmpeg_cmd import EVEN_SCALE_FILTER, needs_even_scale, output_encode_args
+from .ffmpeg_cmd import (
+    DNXHR_SPECS,
+    EVEN_SCALE_FILTER,
+    H264_HIGH_DELIVERY_SPEC,
+    H264_LOSSLESS_RGB_SPEC,
+    H265_MAIN10_SPEC,
+    HIGH_BIT_PIX_FMT_RE,
+    PRORES_SPECS,
+    X264_PROFILES,
+    X265_PROFILES,
+    color_filters,
+    is_yuv_video_fmt,
+    needs_even_scale,
+    output_encode_args,
+    target_pix_fmt,
+)
 
 VIDEO_EXTENSIONS = {".mov", ".mp4"}
 SEQUENCE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
@@ -30,6 +45,10 @@ FIT_PAD = "pad"
 FIT_CROP = "crop"
 FIT_STRETCH = "stretch"
 FIT_MODES = (FIT_PAD, FIT_CROP, FIT_STRETCH)
+# ORG 맞춤 FPS 방식. 프레임 1:1(컷 편집)은 입력 N번째 프레임이 그대로 ORG N번째 프레임이 되고,
+# 시간 유지는 초 단위 움직임을 지키도록 프레임을 복제·생략해 FPS 를 바꿉니다.
+FPS_MODE_FRAME = "frame"
+FPS_MODE_TIME = "time"
 # Windows 의 창 없는 앱에서 ffmpeg 를 실행할 때 콘솔 창이 뜨지 않게 합니다.
 _SUBPROCESS_OPTIONS = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
 
@@ -53,6 +72,11 @@ class MediaInfo:
     last_frame_path: str | None = None
     width: int = 0
     height: int = 0
+    codec_name: str = ""
+    codec_profile: str = ""
+    pix_fmt: str = ""
+    color_space: str = ""
+    color_range: str = ""
 
     @property
     def display_type(self) -> str:
@@ -78,6 +102,29 @@ class ResizeSpec:
     @property
     def size_text(self) -> str:
         return f"{self.width}x{self.height}"
+
+
+@dataclass(frozen=True)
+class OrgInfo:
+    """입력 파일의 샷에서 찾은 최신 org 플레이트 정보.
+
+    Attributes:
+        shot_code: 샷 코드.
+        source: org 플레이트 ShotGrid Version 의 code.
+        first: 플레이트 첫 프레임.
+        last: 플레이트 끝 프레임.
+        fps: 프로젝트 납품 FPS(sg_delivery_fps). 모르면 None.
+    """
+
+    shot_code: str
+    source: str
+    first: int
+    last: int
+    fps: float | None = None
+
+    @property
+    def frame_count(self) -> int:
+        return self.last - self.first + 1
 
 
 def is_supported_path(path: str) -> bool:
@@ -149,29 +196,20 @@ def build_resize_filter(resize: ResizeSpec) -> str:
     )
 
 
-def _size_filter(output_ext: str, resize: ResizeSpec | None) -> str | None:
-    """리사이즈 필터를, 리사이즈가 없으면 MP4 용 짝수 보정 필터를 돌려줍니다.
-
-    리사이즈는 validate_resize 에서 영상 출력의 짝수 크기를 강제하므로 짝수 보정을 겹쳐 쓰지 않습니다.
-    """
-    if resize is not None:
-        return build_resize_filter(resize)
-    if needs_even_scale(output_ext):
-        return EVEN_SCALE_FILTER
-    return None
-
-
 def default_output_path(
     info: MediaInfo,
     target_seconds: float,
     output_extension: str | None = None,
     resize: ResizeSpec | None = None,
+    org_frames: int | None = None,
 ) -> str:
     output_ext = normalize_output_extension(output_extension or info.extension)
     # 길이를 늘리지 않고 사이즈만 바꿀 때는 hold 표기를 빼고, 그 외에는 기존 이름 규칙을 유지합니다.
     extended = (target_seconds * info.fps) - 0.000001 > info.frame_count
     tags = []
-    if extended or resize is None:
+    if org_frames is not None:
+        tags.append(f"org{org_frames}f")
+    elif extended or resize is None:
         tags.append(f"hold_{_format_seconds_for_name(target_seconds)}s")
     if resize is not None:
         tags.append(resize.size_text)
@@ -191,6 +229,19 @@ def default_output_path(
     padding = info.padding or 4
     out_dir = parent / f"{stem}_{tag}"
     return str(out_dir / f"{stem}.%0{padding}d{output_ext}")
+
+
+def org_output_fps(info: MediaInfo, org: OrgInfo) -> float:
+    """ORG 맞춤 출력 FPS. ORG FPS 를 모르면 입력 FPS 를 그대로 씁니다."""
+    return org.fps if org.fps and org.fps > 0 else info.fps
+
+
+def ffmpeg_rate(fps: float) -> str:
+    """ffmpeg 에 넘길 프레임레이트 문자열. 23.976·29.97·59.94 는 정확한 1001 분모 분수로 바꿉니다."""
+    for base in (24, 30, 60):
+        if abs(fps - base * 1000 / 1001) < 0.01:
+            return f"{base * 1000}/1001"
+    return f"{fps:.6g}"
 
 
 def discover_inputs(paths: Iterable[str], sequence_fps: float = DEFAULT_SEQUENCE_FPS) -> list[MediaInfo]:
@@ -291,7 +342,10 @@ def probe_video(path: str, ffprobe_bin: str | None = None) -> MediaInfo:
         "-select_streams",
         "v:0",
         "-show_entries",
-        "stream=nb_frames,r_frame_rate,avg_frame_rate,duration,width,height",
+        (
+            "stream=nb_frames,r_frame_rate,avg_frame_rate,duration,width,height,"
+            "codec_name,profile,pix_fmt,color_space,color_range"
+        ),
         "-show_entries",
         "format=duration",
         "-of",
@@ -333,13 +387,18 @@ def probe_video(path: str, ffprobe_bin: str | None = None) -> MediaInfo:
         fps=fps,
         frame_count=frame_count,
         duration_seconds=duration,
-        width=_parse_int(stream.get("width")),
-        height=_parse_int(stream.get("height")),
+        codec_name=str(stream.get("codec_name") or ""),
+        codec_profile=str(stream.get("profile") or ""),
+        **_stream_fields(stream),
     )
 
 
-def probe_image_size(path: str, ffprobe_bin: str | None = None) -> tuple[int, int]:
-    """이미지 한 장의 가로·세로를 ffprobe 로 읽습니다. 읽지 못하면 (0, 0) 을 돌려줍니다."""
+def probe_image_stream(path: str, ffprobe_bin: str | None = None) -> dict:
+    """이미지 한 장의 크기·픽셀 포맷·컬러 정보를 ffprobe 로 읽습니다.
+
+    Returns:
+        dict: ffprobe 스트림 정보(width, height, pix_fmt, color_space, color_range). 읽지 못하면 빈 dict.
+    """
     cmd = [
         str(ffprobe_bin or ffprobe_path()),
         "-v",
@@ -347,17 +406,16 @@ def probe_image_size(path: str, ffprobe_bin: str | None = None) -> tuple[int, in
         "-select_streams",
         "v:0",
         "-show_entries",
-        "stream=width,height",
+        "stream=width,height,pix_fmt,color_space,color_range",
         "-of",
         "json",
         path,
     ]
     try:
         result = subprocess.run(cmd, capture_output=True, encoding="utf-8", check=True, **_SUBPROCESS_OPTIONS)
-        stream = (json.loads(result.stdout or "{}").get("streams") or [{}])[0]
+        return (json.loads(result.stdout or "{}").get("streams") or [{}])[0]
     except (OSError, subprocess.CalledProcessError, ValueError):
-        return 0, 0
-    return _parse_int(stream.get("width")), _parse_int(stream.get("height"))
+        return {}
 
 
 def extract_preview_frame(
@@ -454,13 +512,11 @@ def build_video_extend_command(
     _validate_output_path(output, output_ext)
     validate_resize(resize, output_ext)
     hold_seconds = max(0.0, target_seconds - info.duration_seconds)
-    tpad = f"tpad=stop_mode=clone:stop_duration={hold_seconds:.6f}"
-    size_filter = _size_filter(output_ext, resize)
-    if resize is not None:
-        # 원본 프레임만 리사이즈한 뒤 늘려야 복제 프레임마다 스케일을 다시 하지 않습니다.
-        filters = [size_filter, tpad]
-    else:
-        filters = [tpad] + ([size_filter] if size_filter else [])
+    # 원본 프레임만 리사이즈한 뒤 늘려야 복제 프레임마다 스케일을 다시 하지 않습니다.
+    filters = [build_resize_filter(resize)] if resize is not None else []
+    filters.append(f"tpad=stop_mode=clone:stop_duration={hold_seconds:.6f}")
+    color_filter_list, encode_args = _video_output_plan(info, output_ext, resize)
+    filters += color_filter_list
     cmd = [
         str(ffmpeg_bin or ffmpeg_path()),
         "-y",
@@ -473,7 +529,7 @@ def build_video_extend_command(
         "-t",
         f"{target_seconds:.6f}",
     ]
-    cmd.extend(output_encode_args(output_ext))
+    cmd.extend(encode_args)
     if output_ext in OUTPUT_SEQUENCE_EXTENSIONS:
         cmd.extend(["-start_number", "1"])
     cmd.append(output)
@@ -527,10 +583,13 @@ def build_sequence_convert_command(
         pattern,
         "-an",
     ]
-    size_filter = _size_filter(output_ext, resize)
-    if size_filter:
-        cmd.extend(["-vf", size_filter])
-    cmd.extend(output_encode_args(output_ext))
+    # 이미지(RGB·JPEG YUV) → 다른 포맷은 컬러 관리 모드로 매트릭스·범위를 지정합니다.
+    filters = [build_resize_filter(resize)] if resize is not None else []
+    color_filter_list, encode_args = _encode_plan(info, output_ext, None, managed=True, even=resize is None)
+    filters += color_filter_list
+    if filters:
+        cmd.extend(["-vf", ",".join(filters)])
+    cmd.extend(encode_args)
     cmd.extend(["-r", framerate])
     if output_ext in OUTPUT_SEQUENCE_EXTENSIONS:
         cmd.extend(["-start_number", str(info.start_frame)])
@@ -545,8 +604,13 @@ def extend_media(
     output_extension: str | None = None,
     ffmpeg_bin: str | None = None,
     resize: ResizeSpec | None = None,
+    org: OrgInfo | None = None,
+    fps_mode: str = FPS_MODE_FRAME,
 ) -> str:
-    output = output_path or default_output_path(info, target_seconds, output_extension, resize)
+    org_frames = org.frame_count if org is not None else None
+    output = output_path or default_output_path(info, target_seconds, output_extension, resize, org_frames)
+    if org is not None:
+        return fit_to_org(info, org, output, fps_mode, ffmpeg_bin=ffmpeg_bin, resize=resize)
     output_ext = normalize_output_extension(Path(output).suffix)
     if info.media_type == "video":
         return extend_video(info, target_seconds, output, ffmpeg_bin=ffmpeg_bin, resize=resize)
@@ -555,6 +619,84 @@ def extend_media(
     if output_ext == normalize_output_extension(info.extension) and resize is None:
         return extend_sequence(info, target_seconds, output)
     return convert_extended_sequence(info, target_seconds, output, ffmpeg_bin=ffmpeg_bin, resize=resize)
+
+
+def build_org_fit_command(
+    info: MediaInfo,
+    org: OrgInfo,
+    output_path: str,
+    fps_mode: str = FPS_MODE_FRAME,
+    ffmpeg_bin: str | None = None,
+    resize: ResizeSpec | None = None,
+) -> list[str]:
+    """입력을 ORG 길이로 컷 편집해 ORG 프레임 수·FPS 로 출력하는 ffmpeg 명령을 만듭니다.
+
+    입력을 앞에서부터 그대로 쓰고, ORG 보다 길면 뒤를 자르고 짧으면 마지막 프레임을 hold 합니다.
+    전체 길이를 ORG 범위로 늘이거나 줄이지 않습니다. 이미지 시퀀스 출력은 ORG 첫 프레임 번호부터 저장합니다.
+
+    Args:
+        info: 입력 정보.
+        org: ORG 플레이트 정보.
+        output_path: 출력 경로.
+        fps_mode: FPS 맞춤 방식. FPS_MODE_FRAME(컷 편집, 프레임 1:1) 또는 FPS_MODE_TIME(FPS 변환).
+        ffmpeg_bin: ffmpeg 실행 파일.
+        resize: 리사이즈 설정. None 이면 원본 크기.
+
+    Raises:
+        MediaDurationError: 출력 설정이 잘못됐을 때.
+    """
+    output_ext = normalize_output_extension(Path(output_path).suffix)
+    _validate_output_path(output_path, output_ext)
+    validate_resize(resize, output_ext)
+    rate = ffmpeg_rate(org_output_fps(info, org))
+    frames = org.frame_count
+
+    filters = [build_resize_filter(resize)] if resize is not None else []
+    # hold 는 ORG 프레임 수만큼 넉넉히 붙이고 -frames:v 로 정확히 자르므로, 모자란 만큼만 쓰입니다.
+    hold = f"tpad=stop_mode=clone:stop={frames}"
+    if fps_mode == FPS_MODE_TIME:
+        # 시간 기준으로 프레임을 복제·생략해 FPS 를 바꾼 뒤 hold 합니다(입력·ORG FPS 정보가 정확해야 합니다).
+        filters += [f"fps={rate}", hold]
+    else:
+        # 컷 편집: 프레임은 순서 그대로 두고, hold 까지 붙인 뒤 ORG FPS 간격으로 시간만 다시 매깁니다.
+        # FPS 정보와 상관없이 입력 N번째 프레임 = 출력 N번째 프레임이 됩니다.
+        filters += [hold, f"setpts=N/({rate})/TB"]
+
+    cmd = [str(ffmpeg_bin or ffmpeg_path()), "-y", "-hide_banner"]
+    if info.media_type == "sequence":
+        if info.start_frame is None:
+            raise MediaDurationError("시퀀스 시작 프레임을 확인할 수 없습니다.")
+        # 이미지(RGB·JPEG YUV) → 다른 포맷은 컬러 관리 모드로 매트릭스·범위를 지정합니다.
+        color_filter_list, encode_args = _encode_plan(info, output_ext, None, managed=True, even=resize is None)
+        # 단일 이미지는 프레임 패턴이 아닌 파일 경로라 ffmpeg 가 -start_number 를 받지 않습니다.
+        if "%" in info.path:
+            cmd += ["-start_number", str(info.start_frame)]
+        cmd += ["-framerate", f"{info.fps:.6f}"]
+    else:
+        # extend_video 와 같은 규칙: 같은 포맷이면 원본 코덱 유지, YUV 영상끼리는 컬러 값을 그대로 옮깁니다.
+        color_filter_list, encode_args = _video_output_plan(info, output_ext, resize)
+    filters += color_filter_list
+    cmd += ["-i", info.path, "-an", "-vf", ",".join(filters)]
+    cmd += encode_args
+    cmd += ["-frames:v", str(frames), "-r", rate]
+    if output_ext in OUTPUT_SEQUENCE_EXTENSIONS:
+        cmd += ["-start_number", str(org.first)]
+    cmd.append(output_path)
+    return cmd
+
+
+def fit_to_org(
+    info: MediaInfo,
+    org: OrgInfo,
+    output_path: str,
+    fps_mode: str = FPS_MODE_FRAME,
+    ffmpeg_bin: str | None = None,
+    resize: ResizeSpec | None = None,
+) -> str:
+    """입력을 ORG 프레임 수·FPS 로 맞춰 출력합니다. 규칙은 build_org_fit_command 를 참고해 주세요."""
+    cmd = build_org_fit_command(info, org, output_path, fps_mode, ffmpeg_bin=ffmpeg_bin, resize=resize)
+    _run_ffmpeg(cmd, output_path)
+    return output_path
 
 
 def convert_extended_sequence(
@@ -630,7 +772,7 @@ def _build_sequence_info(
     start = sorted_frames[0]
     end = sorted_frames[-1]
     pattern = str(Path(folder) / f"{prefix}{sep}%0{padding}d{ext}")
-    width, height = probe_image_size(pattern % end)
+    stream = probe_image_stream(pattern % end)
     return MediaInfo(
         path=pattern,
         media_type="sequence",
@@ -643,15 +785,14 @@ def _build_sequence_info(
         padding=padding,
         sequence_pattern=pattern,
         last_frame_path=pattern % end,
-        width=width,
-        height=height,
+        **_stream_fields(stream),
     )
 
 
 def _build_single_image_info(path: str, fps: float) -> MediaInfo:
     p = Path(path)
     pattern = str(p.with_name(f"{p.stem}.%04d{p.suffix.lower()}"))
-    width, height = probe_image_size(path)
+    stream = probe_image_stream(path)
     return MediaInfo(
         path=path,
         media_type="sequence",
@@ -664,9 +805,100 @@ def _build_single_image_info(path: str, fps: float) -> MediaInfo:
         padding=4,
         sequence_pattern=pattern,
         last_frame_path=path,
-        width=width,
-        height=height,
+        **_stream_fields(stream),
     )
+
+
+def _stream_fields(stream: dict) -> dict:
+    """ffprobe 스트림 정보에서 MediaInfo 의 크기·픽셀 포맷·컬러 필드를 꺼냅니다."""
+    return {
+        "width": _parse_int(stream.get("width")),
+        "height": _parse_int(stream.get("height")),
+        "pix_fmt": str(stream.get("pix_fmt") or ""),
+        "color_space": str(stream.get("color_space") or ""),
+        "color_range": str(stream.get("color_range") or ""),
+    }
+
+
+def _png_pixel_fmt(info: MediaInfo, output_ext: str) -> str | None:
+    """PNG 출력의 픽셀 포맷. 원본이 8bit 를 넘으면 16bit PNG 로 저장합니다.
+
+    알파는 컬러 관리 모드가 원본에 있을 때 붙입니다(rgb48be → rgba64be).
+
+    Returns:
+        str | None: 16bit PNG 면 "rgb48be"(PNG 인코더는 빅엔디안만 받음), 아니면 None(8bit 기본값).
+    """
+    if output_ext == ".png" and HIGH_BIT_PIX_FMT_RE.search(info.pix_fmt):
+        return "rgb48be"
+    return None
+
+
+def _source_codec_spec(info: MediaInfo) -> dict | None:
+    """원본 영상과 같은 코덱으로 인코딩할 코덱 사양을 만듭니다.
+
+    ProRes·DNxHR 은 같은 프로파일, H.264·H.265 는 같은 픽셀 포맷(비트 깊이·크로마)으로 맞춥니다.
+    ProRes 4444 계열은 원본에 알파가 있을 때만 알파 채널을 씁니다.
+
+    Returns:
+        dict | None: 코덱 사양. 맞출 수 없는 코덱·픽셀 포맷이면 None.
+    """
+    pix_fmt = info.pix_fmt
+    if info.codec_name == "prores" and info.codec_profile in PRORES_SPECS:
+        spec = dict(PRORES_SPECS[info.codec_profile])
+        if not pix_fmt.startswith("yuva"):
+            spec["pix_fmt"] = spec["pix_fmt"].replace("yuva", "yuv")
+        return spec
+    if info.codec_name == "dnxhd" and info.codec_profile in DNXHR_SPECS:
+        return dict(DNXHR_SPECS[info.codec_profile])
+    if info.codec_name == "h264":
+        if pix_fmt.startswith("gbr"):
+            # libx264rgb 무손실 RGB 로 만든 원본
+            return dict(H264_LOSSLESS_RGB_SPEC)
+        if pix_fmt in X264_PROFILES:
+            return {**H264_HIGH_DELIVERY_SPEC, "pix_fmt": pix_fmt, "profile": X264_PROFILES[pix_fmt]}
+    if info.codec_name == "hevc" and pix_fmt in X265_PROFILES:
+        return {**H265_MAIN10_SPEC, "pix_fmt": pix_fmt, "profile": X265_PROFILES[pix_fmt]}
+    return None
+
+
+def _video_output_plan(info: MediaInfo, output_ext: str, resize: ResizeSpec | None) -> tuple[list[str], list[str]]:
+    """영상 입력의 (뒤에 붙일 필터, 인코딩 인자)를 정합니다.
+
+    같은 포맷으로 내보낼 때는 원본 코덱을 유지하고, 알 수 없는 코덱이면 포맷 기본 사양을 씁니다.
+    YUV 영상끼리는 원본 값·컬러 태그를 그대로 옮기고(HDR 포함),
+    RGB↔YUV 변환이 끼면 컬러 관리 모드로 원본 매트릭스·BT.709 출력을 지정합니다.
+    """
+    codec_spec = _source_codec_spec(info) if output_ext == info.extension else None
+    yuv_to_yuv = output_ext in OUTPUT_VIDEO_EXTENSIONS and info.pix_fmt.startswith(("yuv", "nv"))
+    return _encode_plan(info, output_ext, codec_spec, managed=not yuv_to_yuv, even=resize is None)
+
+
+def _encode_plan(
+    info: MediaInfo,
+    output_ext: str,
+    codec_spec: dict | None,
+    managed: bool,
+    even: bool,
+) -> tuple[list[str], list[str]]:
+    """리사이즈·tpad 뒤에 붙일 필터와 인코딩 인자를 만듭니다.
+
+    Args:
+        info: 입력 정보.
+        output_ext: 정규화된 출력 확장자.
+        codec_spec: MOV·MP4 코덱 사양. None 이면 포맷 기본값.
+        managed: 컬러 관리 모드 여부.
+        even: 4:2:0 출력일 때 짝수 보정을 넣을지 여부. 리사이즈는 validate_resize 에서
+            영상 출력의 짝수 크기를 강제하므로 짝수 보정을 겹쳐 쓰지 않습니다.
+    """
+    even_scale = even and needs_even_scale(output_ext, codec_spec)
+    png_fmt = _png_pixel_fmt(info, output_ext)
+    if not managed:
+        filters = [EVEN_SCALE_FILTER] if even_scale else []
+        return filters, output_encode_args(output_ext, codec_spec, pix_fmt=png_fmt)
+    target = target_pix_fmt(output_ext, codec_spec, info.pix_fmt, png_fmt)
+    source_stream = {"pix_fmt": info.pix_fmt, "color_space": info.color_space, "color_range": info.color_range}
+    filters = color_filters(target, source_stream, even_scale=even_scale)
+    return filters, output_encode_args(output_ext, codec_spec, pix_fmt=target, color_tags=is_yuv_video_fmt(target))
 
 
 def _validate_output_path(output: str, output_ext: str) -> None:

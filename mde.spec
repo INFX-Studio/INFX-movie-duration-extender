@@ -5,6 +5,8 @@ import re
 import sys
 from pathlib import Path
 
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+
 ROOT = Path(SPECPATH)
 VERSION = re.search(r"__version__ = '([^']+)'", (ROOT / 'src/mde/__init__.py').read_text(encoding='utf-8')).group(1)
 APP_NAME = 'INFX Movie Duration Extender'
@@ -19,8 +21,9 @@ a = Analysis(
         (str(ROOT / f'vendor/ffmpeg/ffmpeg{EXE_SUFFIX}'), 'ffmpeg'),
         (str(ROOT / f'vendor/ffmpeg/ffprobe{EXE_SUFFIX}'), 'ffmpeg'),
     ],
-    datas=[(str(ROOT / 'assets/icon.png'), 'assets')],
-    hiddenimports=[],
+    # shotgun_api3 는 내부 lib(httplib2, certifi 등)와 CA 파일(cacert.pem, cacerts.txt)을 함께 넣습니다.
+    datas=[(str(ROOT / 'assets/icon.png'), 'assets')] + collect_data_files('shotgun_api3'),
+    hiddenimports=collect_submodules('shotgun_api3'),
     excludes=['tkinter'],
 )
 pyz = PYZ(a.pure)

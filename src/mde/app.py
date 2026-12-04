@@ -7,24 +7,38 @@ import os
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRect, QSettings, QSize, Qt, QThread, Signal
-from PySide6.QtGui import QAction, QColor, QIcon, QImage, QKeySequence, QPainter, QPalette, QShortcut
+from PySide6.QtCore import QObject, QRect, QSettings, QSize, Qt, QThread, QUrl, Signal
+from PySide6.QtGui import (
+    QAction,
+    QColor,
+    QDesktopServices,
+    QIcon,
+    QImage,
+    QKeySequence,
+    QPainter,
+    QPalette,
+    QPixmap,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QDialog,
     QDoubleSpinBox,
     QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMenuBar,
@@ -38,21 +52,25 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import __version__
+from . import __version__, shotgrid
 from .core import (
     DEFAULT_SEQUENCE_FPS,
     FIT_CROP,
     FIT_PAD,
     FIT_STRETCH,
+    FPS_MODE_FRAME,
+    FPS_MODE_TIME,
     OUTPUT_EXTENSIONS,
     MediaDurationError,
     MediaInfo,
+    OrgInfo,
     ResizeSpec,
     default_output_path,
     discover_inputs,
     extend_media,
     extract_preview_frame,
     normalize_output_extension,
+    org_output_fps,
     target_frame_count,
     validate_resize,
     validate_target,
@@ -112,6 +130,78 @@ QPushButton {
 QPushButton:hover { background-color: #74c7e5; }
 QPushButton:disabled { color: #637783; background-color: #3b454f; border-color: #3b454f; }
 """
+# 버튼 색으로 기능을 구분합니다.
+# 회색(테마 기본)=추가·선택, 파란 테두리=길이 적용, 빨간 테두리=목록에서 빼기,
+# 파란 채움=시작, 초록 채움=ORG 맞춤 적용 중.
+# 테두리 두께·여백을 모두 같게 해 ORG 버튼 색이 바뀌어도 크기는 그대로입니다.
+APPLY_BUTTON_STYLE = """
+QPushButton {
+    color: #7cc9e8;
+    background-color: #263840;
+    border: 1px solid #3f7e98;
+    border-radius: 4px;
+    padding: 2px 10px;
+}
+QPushButton:hover { background-color: #2f4954; border-color: #5ab7dc; }
+QPushButton:pressed { background-color: #1f2f36; }
+QPushButton:disabled { color: #555555; background-color: #3a3a3a; border-color: #3a3a3a; }
+"""
+DANGER_BUTTON_STYLE = """
+QPushButton {
+    color: #f08c8c;
+    background-color: #3d2a2c;
+    border: 1px solid #8f4a4d;
+    border-radius: 4px;
+    padding: 2px 10px;
+}
+QPushButton:hover { background-color: #4d3033; border-color: #c25b5f; }
+QPushButton:pressed { background-color: #332325; }
+QPushButton:disabled { color: #555555; background-color: #3a3a3a; border-color: #3a3a3a; }
+"""
+ORG_APPLIED_BUTTON_STYLE = """
+QPushButton {
+    color: #0f2416;
+    background-color: #4fc86a;
+    border: 1px solid #4fc86a;
+    border-radius: 4px;
+    padding: 2px 10px;
+}
+QPushButton:hover { background-color: #66d27e; }
+QPushButton:pressed { background-color: #43ad5b; }
+"""
+FPS_MODE_LABELS = {FPS_MODE_FRAME: '컷 편집 (프레임 1:1)', FPS_MODE_TIME: '시간 유지 (FPS 변환)'}
+ORG_PENDING_TEXT = 'ORG 확인 중…'
+ORG_LOGIN_TEXT = 'ShotGrid 에 로그인하면 ORG 플레이트를 확인합니다.'
+# ORG 열 폭을 잡을 때 쓰는 가장 긴 버튼 문구
+ORG_WIDEST_TEXT = 'ORG 00000f · 적용'
+SHOTGRID_LOGIN_KEY = 'shotgrid/login'
+SHOTGRID_TOKEN_KEY = 'shotgrid/session_token'
+# 브라우저 승인 여부를 묻는 간격과 전체 대기 시간(초)
+LOGIN_POLL_SECONDS = 2.0
+LOGIN_TIMEOUT_SECONDS = 180.0
+LOGIN_WAITING_TEXT = '브라우저에서 승인해 주세요…'
+LOGIN_EXPIRED_TEXT = '로그인이 만료되었습니다. 다시 로그인해 주세요.'
+LOGIN_DIALOG_WIDTH = 400
+LOGIN_ICON_SIZE = 72
+LOGIN_DIALOG_STYLE = """
+QDialog { background-color: #23272B; }
+QLabel#loginTitle { color: #F2F4F5; font-size: 17px; font-weight: 600; }
+QLabel#loginSubtitle { color: #9AA5AD; font-size: 13px; }
+QLabel#loginStatus { font-size: 12px; }
+QLabel#loginHint { color: #6F7B84; font-size: 11px; }
+QPushButton#loginButton {
+    color: #0D2530;
+    background-color: #5AB7DC;
+    border: none;
+    border-radius: 6px;
+    padding: 11px 16px;
+    font-size: 14px;
+    font-weight: 600;
+}
+QPushButton#loginButton:hover { background-color: #74C7E5; }
+QPushButton#loginButton:pressed { background-color: #4AA3C7; }
+QPushButton#loginButton:disabled { color: #637783; background-color: #3B454F; }
+"""
 
 
 BANNER_ICON_SIZE = 46
@@ -143,6 +233,17 @@ def _common(values: Iterable):
     return first if all(item == first for item in items[1:]) else None
 
 
+def _fps_text(fps: float) -> str:
+    """FPS 를 23.976, 24 처럼 짧게 표시합니다."""
+    return f'{fps:.3f}'.rstrip('0').rstrip('.')
+
+
+def _org_text(org: OrgInfo) -> str:
+    """ORG 정보를 '샷 · 시작-끝 (N프레임) · FPS' 한 줄로 만듭니다."""
+    fps = f'{_fps_text(org.fps)}fps' if org.fps else 'FPS 미확인(입력 FPS 사용)'
+    return f'{org.shot_code} · {org.first}-{org.last} ({org.frame_count}프레임) · {fps}'
+
+
 @dataclass
 class RowState:
     """목록 한 행의 입력 정보와 출력 설정.
@@ -155,6 +256,10 @@ class RowState:
         output_user_edited: 사용자가 출력 경로를 직접 바꿨는지 여부.
         resize: 리사이즈 설정. None 이면 원본 크기 유지.
         aspect: '비율 유지'로 지킬 가로/세로 비율. None 이면 원본 비율.
+        org: ShotGrid 에서 찾은 최신 org 정보. 못 찾았거나 확인 전이면 None.
+        org_status: org 가 없을 때 보여줄 문구(로그인 안내, 확인 중 또는 못 찾은 이유).
+        org_fit: ORG 프레임 수·FPS 에 맞춰 출력하는지 여부.
+        fps_mode: ORG 맞춤 FPS 방식.
     """
 
     info: MediaInfo
@@ -164,6 +269,10 @@ class RowState:
     output_user_edited: bool = False
     resize: ResizeSpec | None = None
     aspect: float | None = None
+    org: OrgInfo | None = None
+    org_status: str = ORG_LOGIN_TEXT
+    org_fit: bool = False
+    fps_mode: str = FPS_MODE_FRAME
 
 
 @dataclass(frozen=True)
@@ -174,6 +283,8 @@ class Job:
     output_path: str
     output_extension: str
     resize: ResizeSpec | None
+    org: OrgInfo | None = None
+    fps_mode: str = FPS_MODE_FRAME
 
 
 class ExtendWorker(QObject):
@@ -193,7 +304,13 @@ class ExtendWorker(QObject):
             self.row_status.emit(job.row, STATUS_RUNNING)
             try:
                 extend_media(
-                    job.info, job.target_seconds, job.output_path, job.output_extension, resize=job.resize
+                    job.info,
+                    job.target_seconds,
+                    job.output_path,
+                    job.output_extension,
+                    resize=job.resize,
+                    org=job.org,
+                    fps_mode=job.fps_mode,
                 )
             except Exception as exc:
                 log.exception('처리 실패: %s', job.info.path)
@@ -209,6 +326,164 @@ class _PreviewSignals(QObject):
     """백그라운드 프레임 추출 결과(key, 이미지 경로, 오류)를 UI 스레드로 넘깁니다."""
 
     loaded = Signal(str, str, str)
+
+
+class _OrgSignals(QObject):
+    """백그라운드 ORG 조회 결과(행 상태, OrgInfo 또는 None, 못 찾은 이유)와 로그인 만료를 UI 스레드로 넘깁니다."""
+
+    found = Signal(object, object, str)
+    expired = Signal()
+
+
+class _LoginSignals(QObject):
+    """백그라운드 로그인 결과를 UI 스레드로 넘깁니다.
+
+    opened: 브라우저로 열 승인 주소. approved: (ShotGrid 연결, AppSession). failed: 사용자에게 보여 줄 실패 이유.
+    """
+
+    opened = Signal(str)
+    approved = Signal(object, object)
+    failed = Signal(str)
+
+
+def _browser_login(signals: _LoginSignals, cancel: threading.Event) -> None:
+    """백그라운드 스레드에서 브라우저 승인을 요청하고 승인될 때까지 기다립니다.
+
+    cancel 이 설정되면(로그인 창을 닫으면) 폴링을 멈추고 결과를 보내지 않습니다.
+    """
+    try:
+        request = shotgrid.request_app_session()
+        if cancel.is_set():
+            return
+        signals.opened.emit(request.url)
+        deadline = time.monotonic() + LOGIN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            if cancel.wait(LOGIN_POLL_SECONDS):
+                return
+            session = shotgrid.poll_app_session(request.request_id)
+            if session is not None:
+                sg = shotgrid.connect_with_token(session.token)
+                if not cancel.is_set():
+                    signals.approved.emit(sg, session)
+                return
+        error = '승인 대기 시간이 지났습니다. 다시 시도해 주세요.'
+    except shotgrid.ShotGridLoginError as exc:
+        error = str(exc)
+    except Exception as exc:  # 네트워크 오류 등은 로그인 창 상태 문구로 보여 줍니다.
+        log.warning('ShotGrid 로그인 실패', exc_info=True)
+        error = f'ShotGrid 에 연결하지 못했습니다.\n{exc}'
+    if not cancel.is_set():
+        signals.failed.emit(error)
+
+
+class LoginDialog(QDialog):
+    """ShotGrid 브라우저 승인 로그인 대화상자.
+
+    '브라우저에서 로그인'을 누르면 기본 브라우저에서 ShotGrid 승인 화면이 열리고,
+    승인되면 대화상자가 닫힙니다(accept). 실패 이유는 팝업 없이 상태 문구로 보여 줍니다.
+
+    Attributes:
+        sg: 승인 뒤 접속한 ShotGrid 연결. 승인 전이면 None.
+        session: 승인된 AppSession(아이디, session token). 승인 전이면 None.
+    """
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setWindowTitle('ShotGrid 로그인')
+        self.sg = None
+        self.session: shotgrid.AppSession | None = None
+        self._cancel: threading.Event | None = None
+        self._signals = _LoginSignals()
+        self._signals.opened.connect(self._on_opened)
+        self._signals.approved.connect(self._on_approved)
+        self._signals.failed.connect(self._on_failed)
+        self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
+        self.setFixedWidth(LOGIN_DIALOG_WIDTH)
+        self.setStyleSheet(LOGIN_DIALOG_STYLE)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(36, 32, 36, 28)
+        layout.setSpacing(0)
+
+        icon_label = QLabel()
+        icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        pixmap = QPixmap(str(_icon_path()))
+        if not pixmap.isNull():
+            icon_label.setPixmap(
+                pixmap.scaled(
+                    LOGIN_ICON_SIZE,
+                    LOGIN_ICON_SIZE,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            )
+        layout.addWidget(icon_label)
+        layout.addSpacing(16)
+
+        title_label = QLabel(APP_NAME)
+        title_label.setObjectName('loginTitle')
+        title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(title_label)
+        layout.addSpacing(6)
+
+        subtitle_label = QLabel('ShotGrid 계정으로 로그인해 주세요')
+        subtitle_label.setObjectName('loginSubtitle')
+        subtitle_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(subtitle_label)
+        layout.addSpacing(24)
+
+        self.login_btn = QPushButton('브라우저에서 로그인')
+        self.login_btn.setObjectName('loginButton')
+        self.login_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.login_btn.setDefault(True)
+        self.login_btn.clicked.connect(self._request_login)
+        layout.addWidget(self.login_btn)
+        layout.addSpacing(14)
+
+        self.status_label = QLabel()
+        self.status_label.setObjectName('loginStatus')
+        self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.status_label.setWordWrap(True)
+        self.status_label.setMinimumHeight(36)
+        layout.addWidget(self.status_label)
+        layout.addSpacing(10)
+
+        hint_label = QLabel(
+            '버튼을 누르면 브라우저에서 ShotGrid 승인 화면이 열립니다.\n'
+            '이 창을 닫으면 앱이 종료됩니다.'
+        )
+        hint_label.setObjectName('loginHint')
+        hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hint_label.setWordWrap(True)
+        layout.addWidget(hint_label)
+
+    def _request_login(self) -> None:
+        """승인 요청을 백그라운드 스레드에서 시작하고 버튼을 잠급니다."""
+        self.login_btn.setEnabled(False)
+        self._set_status(LOGIN_WAITING_TEXT)
+        self._cancel = threading.Event()
+        threading.Thread(target=_browser_login, args=(self._signals, self._cancel), daemon=True).start()
+
+    def _on_opened(self, url: str) -> None:
+        QDesktopServices.openUrl(QUrl(url))
+
+    def _on_approved(self, sg, session: shotgrid.AppSession) -> None:
+        self.sg = sg
+        self.session = session
+        self.accept()
+
+    def _on_failed(self, text: str) -> None:
+        self._set_status(text, error=True)
+        self.login_btn.setEnabled(True)
+
+    def _set_status(self, text: str, error: bool = False) -> None:
+        self.status_label.setText(text)
+        self.status_label.setStyleSheet('color: #F08C8C;' if error else 'color: #7CC9E8;')
+
+    def done(self, result: int) -> None:
+        """대화상자를 닫으면 진행 중인 폴링을 멈춥니다."""
+        if self._cancel is not None:
+            self._cancel.set()
+        super().done(result)
 
 
 class OutputPathWidget(QWidget):
@@ -398,9 +673,10 @@ class MovieDurationExtender(QWidget):
 
     COL_PATH = 0
     COL_SOURCE = 1
-    COL_RESULT = 2
-    COL_OUTPUT = 3
-    COL_STATUS = 4
+    COL_ORG = 2
+    COL_RESULT = 3
+    COL_OUTPUT = 4
+    COL_STATUS = 5
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -420,6 +696,20 @@ class MovieDurationExtender(QWidget):
         self._preview_pending: set[str] = set()
         self._preview_signals = _PreviewSignals()
         self._preview_signals.loaded.connect(self._on_preview_loaded)
+        # 로그인하지 않으면 ShotGrid 에 접속하지 않습니다.
+        # 로그인하면 session token 을 설정에 저장하고, 로그아웃하면 지웁니다.
+        self._sg = None
+        self._sg_login = ''
+        self._login_dialog: LoginDialog | None = None
+        self._closing = False
+        self._restore_signals = _LoginSignals()
+        self._restore_signals.approved.connect(self._on_login_restored)
+        self._restore_signals.failed.connect(self._on_login_restore_failed)
+        # ORG 조회는 ShotGrid 에 차례로 묻도록 한 번에 하나씩만 돌립니다.
+        self._org_lock = threading.Lock()
+        self._org_signals = _OrgSignals()
+        self._org_signals.found.connect(self._on_org_found)
+        self._org_signals.expired.connect(self._on_login_expired)
         threading.Thread(target=warmup_ffprobe, daemon=True).start()
         self._build_ui()
         self._restore_geometry()
@@ -469,10 +759,12 @@ class MovieDurationExtender(QWidget):
         top_row.addWidget(self.select_all_btn)
 
         self.remove_btn = QPushButton('선택 삭제')
+        self.remove_btn.setStyleSheet(DANGER_BUTTON_STYLE)
         self.remove_btn.clicked.connect(self._remove_selected)
         top_row.addWidget(self.remove_btn)
 
         self.clear_btn = QPushButton('전체 삭제')
+        self.clear_btn.setStyleSheet(DANGER_BUTTON_STYLE)
         self.clear_btn.clicked.connect(self._clear_all)
         top_row.addWidget(self.clear_btn)
         top_row.addStretch()
@@ -486,6 +778,7 @@ class MovieDurationExtender(QWidget):
         top_row.addWidget(self.global_target)
 
         self.apply_target_btn = QPushButton('선택 항목에 적용')
+        self.apply_target_btn.setStyleSheet(APPLY_BUTTON_STYLE)
         self.apply_target_btn.setToolTip('선택한 항목에 적용합니다. 선택이 없으면 전체 항목에 적용합니다.')
         self.apply_target_btn.clicked.connect(self._apply_target_to_selected)
         top_row.addWidget(self.apply_target_btn)
@@ -494,19 +787,22 @@ class MovieDurationExtender(QWidget):
         root.addLayout(middle_row, 1)
 
         self.table = DropTableWidget(self)
-        self.table.setColumnCount(5)
-        self.table.setHorizontalHeaderLabels(['입력', '원본', '결과', '출력', '상태'])
+        self.table.setColumnCount(6)
+        self.table.setHorizontalHeaderLabels(['입력', '원본', 'ORG', '결과', '출력', '상태'])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)
-        # 경로가 '\' 에서 줄바꿈되며 "C:..." 로만 보이지 않도록 한 줄로 두고 가운데를 줄입니다.
+        # 경로가 '\' 에서 줄바꿈되며 "C:..." 로만 보이지 않도록 한 줄로 두고,
+        # 길면 앞쪽을 줄여 파일 이름이 끝까지 보이게 합니다(전체 경로는 툴팁).
         self.table.setWordWrap(False)
-        self.table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideLeft)
         header = self.table.horizontalHeader()
         header.setStretchLastSection(False)
         for column in (self.COL_SOURCE, self.COL_RESULT, self.COL_STATUS):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        # ORG 열은 버튼 폭(_fit_org_column)에 맞춰 고정합니다.
+        header.setSectionResizeMode(self.COL_ORG, QHeaderView.ResizeMode.Fixed)
         header.setSectionResizeMode(self.COL_PATH, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(self.COL_OUTPUT, QHeaderView.ResizeMode.Stretch)
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
@@ -558,6 +854,7 @@ class MovieDurationExtender(QWidget):
         self.target_spin.setKeyboardTracking(False)
         self.target_spin.valueChanged.connect(self._on_target_changed)
         self.keep_length_btn = QPushButton('원본 길이로')
+        self.keep_length_btn.setStyleSheet(APPLY_BUTTON_STYLE)
         self.keep_length_btn.setToolTip('선택 항목의 목표 길이를 각자의 원본 길이로 맞춥니다(사이즈만 바꿀 때).')
         self.keep_length_btn.clicked.connect(self._on_keep_length)
         length_grid.addWidget(QLabel('목표 길이(초)'), 0, 0)
@@ -576,6 +873,44 @@ class MovieDurationExtender(QWidget):
 
         self.frames_label = self._hint_label()
         layout.addWidget(self.frames_label)
+
+        # ORG 맞춤
+        layout.addWidget(self._section_label('ORG 맞춤'))
+        login_row = QHBoxLayout()
+        layout.addLayout(login_row)
+        self.sg_login_label = self._hint_label()
+        login_row.addWidget(self.sg_login_label, 1)
+        self.sg_login_btn = QPushButton('ShotGrid 로그인')
+        self.sg_login_btn.setToolTip('ShotGrid 계정으로 로그인해 목록의 ORG 플레이트를 확인합니다.')
+        self.sg_login_btn.clicked.connect(self._login)
+        login_row.addWidget(self.sg_login_btn)
+        self.sg_logout_btn = QPushButton('로그아웃')
+        self.sg_logout_btn.setToolTip('ShotGrid 연결과 이 PC 에 저장한 로그인을 지웁니다.')
+        self.sg_logout_btn.clicked.connect(self._logout)
+        login_row.addWidget(self.sg_logout_btn)
+        self._update_login_label()
+        self.org_label = self._hint_label()
+        layout.addWidget(self.org_label)
+        org_row = QHBoxLayout()
+        layout.addLayout(org_row)
+        self.org_length_btn = QPushButton('ORG 길이로')
+        self.org_length_btn.setStyleSheet(APPLY_BUTTON_STYLE)
+        self.org_length_btn.setToolTip(
+            '선택 항목 중 ORG 를 찾은 항목을 ORG 프레임 수·FPS 로 맞춥니다.\n'
+            'ORG 보다 길면 뒤를 자르고, 짧으면 마지막 프레임을 hold 합니다.'
+        )
+        self.org_length_btn.clicked.connect(self._on_org_length)
+        org_row.addWidget(self.org_length_btn)
+        org_row.addWidget(QLabel('FPS 맞춤'))
+        self.fps_mode_combo = QComboBox()
+        for mode, label in FPS_MODE_LABELS.items():
+            self.fps_mode_combo.addItem(label, mode)
+        self.fps_mode_combo.setToolTip(
+            '컷 편집: 입력 N번째 프레임 = ORG N번째 프레임. 앞에서부터 ORG 길이만큼 쓰고 FPS 표기만 바꿉니다.\n'
+            '시간 유지: 초 단위 움직임을 유지하도록 프레임을 복제·생략해 FPS 를 바꿉니다(24→30 등).'
+        )
+        self.fps_mode_combo.currentIndexChanged.connect(self._on_fps_mode_changed)
+        org_row.addWidget(self.fps_mode_combo, 1)
 
         # 사이즈
         layout.addWidget(self._section_label('사이즈'))
@@ -739,9 +1074,10 @@ class MovieDurationExtender(QWidget):
         if duplicates and not self._confirm_add_duplicates(duplicates):
             infos = [info for info in infos if (info.sequence_pattern or info.path) not in existing]
 
-        for info in infos:
-            self._add_row(info)
+        new_states = [self._add_row(info) for info in infos]
         self._refresh_statuses()
+        if self._sg is not None:
+            self._lookup_orgs_async([(state, None) for state in new_states])
 
     def _confirm_add_duplicates(self, duplicates: list[MediaInfo]) -> bool:
         """이미 목록에 있는 항목도 추가할지 묻습니다. 중복 항목도 추가하면 True 를 돌려줍니다."""
@@ -764,7 +1100,7 @@ class MovieDurationExtender(QWidget):
         box.exec()
         return box.clickedButton() is add_button
 
-    def _add_row(self, info: MediaInfo) -> None:
+    def _add_row(self, info: MediaInfo) -> RowState:
         state = RowState(
             info=info,
             target_seconds=max(self.global_target.value(), info.duration_seconds),
@@ -774,7 +1110,26 @@ class MovieDurationExtender(QWidget):
         self.table.insertRow(row)
         self._rows.append(state)
         self._set_item(row, self.COL_PATH, info.path, tooltip=info.path)
+        # 가장 긴 문구로 만들어 열 폭을 잰 뒤, _refresh_row 에서 실제 문구로 바꿉니다.
+        org_button = QPushButton(ORG_WIDEST_TEXT)
+        org_button.setStyleSheet(APPLY_BUTTON_STYLE)
+        # 표 안 버튼이 포커스를 받으면 표가 그 행을 선택해 설정 패널이 열리고, 표 폭이 바뀌어
+        # 버튼이 커서 밑에서 비켜나 클릭이 사라집니다(두 번 눌러야 적용됨). 포커스를 받지 않게 합니다.
+        org_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        org_button.clicked.connect(lambda _checked=False, target=state: self._on_org_button(target))
+        self.table.setCellWidget(row, self.COL_ORG, org_button)
+        self._fit_org_column(org_button)
         self._refresh_row(row)
+        return state
+
+    def _fit_org_column(self, button: QPushButton) -> None:
+        """ORG 열 폭을 버튼의 가장 긴 문구가 들어가는 크기로 넓힙니다(버튼이 칸을 넘지 않게)."""
+        # 표에 넣은 뒤 스타일(폰트·여백)을 적용해야 실제 크기가 나옵니다.
+        button.ensurePolished()
+        width = button.sizeHint().width() + 4
+        header = self.table.horizontalHeader()
+        if header.sectionSize(self.COL_ORG) < width:
+            header.resizeSection(self.COL_ORG, width)
 
     def _select_all(self) -> None:
         self.table.selectAll()
@@ -785,6 +1140,7 @@ class MovieDurationExtender(QWidget):
         value = self.global_target.value()
         for row in selected or range(len(self._rows)):
             self._rows[row].target_seconds = value
+            self._rows[row].org_fit = False
             self._refresh_row(row)
         self._refresh_statuses()
         if selected:
@@ -852,8 +1208,12 @@ class MovieDurationExtender(QWidget):
         """행의 출력 경로(자동일 때)와 요약 칸을 다시 계산합니다. 상태는 _refresh_statuses 가 맡습니다."""
         state = self._rows[row]
         info = state.info
+        fit_org = self._fit_org(state)
+        org_frames = fit_org.frame_count if fit_org is not None else None
         if not state.output_user_edited:
-            state.output_path = default_output_path(info, state.target_seconds, state.output_ext, state.resize)
+            state.output_path = default_output_path(
+                info, state.target_seconds, state.output_ext, state.resize, org_frames
+            )
 
         source_size = f'{info.width}×{info.height}' if info.width > 0 and info.height > 0 else '크기 미확인'
         self._set_item(row, self.COL_SOURCE, f'{info.display_type} · {info.duration_seconds:.3f}초 · {source_size}')
@@ -861,12 +1221,52 @@ class MovieDurationExtender(QWidget):
             size_text = f'{state.resize.width}×{state.resize.height} {FIT_LABELS.get(state.resize.fit, "")}'
         else:
             size_text = '원본 크기'
+        if fit_org is not None:
+            length_text = f'ORG {org_frames}f · {_fps_text(org_output_fps(info, fit_org))}fps'
+        else:
+            length_text = f'{state.target_seconds:.3f}초'
         self._set_item(
             row,
             self.COL_RESULT,
-            f'{state.output_ext.lstrip(".").upper()} · {state.target_seconds:.3f}초 · {size_text}',
+            f'{state.output_ext.lstrip(".").upper()} · {length_text} · {size_text}',
         )
         self._set_item(row, self.COL_OUTPUT, state.output_path, tooltip=state.output_path)
+        self._refresh_org_cell(row)
+
+    @staticmethod
+    def _fit_org(state: RowState) -> OrgInfo | None:
+        """ORG 맞춤 중이면 그 ORG 정보를, 아니면 None 을 돌려줍니다."""
+        return state.org if state.org_fit else None
+
+    def _refresh_org_cell(self, row: int) -> None:
+        """ORG 열 버튼의 글자·활성 상태·툴팁을 행 상태에 맞춥니다."""
+        state = self._rows[row]
+        button = self.table.cellWidget(row, self.COL_ORG)
+        if button is None:
+            return
+        org = state.org
+        # 적용 중이면 초록 채움, 아니면 다른 적용 버튼과 같은 파란 테두리로 보입니다.
+        applied = org is not None and state.org_fit
+        style = ORG_APPLIED_BUTTON_STYLE if applied else APPLY_BUTTON_STYLE
+        if button.styleSheet() != style:
+            button.setStyleSheet(style)
+        if org is not None:
+            button.setText(f'ORG {org.frame_count}f' + (' · 적용' if state.org_fit else ''))
+            button.setEnabled(True)
+            action = 'ORG 맞춤 적용 중입니다.' if state.org_fit else '누르면 이 항목을 ORG 프레임 수·FPS 에 맞춥니다.'
+            button.setToolTip(f'{_org_text(org)}\n{org.source}\n{action}')
+        elif self._sg is None:
+            button.setText('로그인')
+            button.setEnabled(True)
+            button.setToolTip(ORG_LOGIN_TEXT)
+        elif state.org_status == ORG_PENDING_TEXT:
+            button.setText('확인 중…')
+            button.setEnabled(False)
+            button.setToolTip(state.org_status)
+        else:
+            button.setText('없음')
+            button.setEnabled(True)
+            button.setToolTip(f'{state.org_status}\n누르면 샷 코드를 직접 입력해 다시 찾습니다.')
 
     @staticmethod
     def _output_key(path: str) -> str:
@@ -898,8 +1298,13 @@ class MovieDurationExtender(QWidget):
             return STATUS_NO_OUTPUT
         if self._output_key(output) in colliding:
             return OUTPUT_COLLISION_TEXT
+        fit_org = self._fit_org(state)
         try:
-            target_frames = validate_target(info, state.target_seconds)
+            if fit_org is not None:
+                # ORG 맞춤은 길면 뒤를 자르므로 원본보다 짧은 길이도 허용합니다.
+                target_frames = fit_org.frame_count
+            else:
+                target_frames = validate_target(info, state.target_seconds)
             actual_ext = normalize_output_extension(Path(output).suffix)
             if actual_ext != state.output_ext:
                 raise MediaDurationError('출력 경로 확장자가 선택한 출력 포맷과 다릅니다.')
@@ -911,8 +1316,10 @@ class MovieDurationExtender(QWidget):
         except MediaDurationError as exc:
             return str(exc)
 
+        same_fps = fit_org is None or abs(org_output_fps(info, fit_org) - info.fps) < 0.001
         if (
             target_frames == info.frame_count
+            and same_fps
             and state.resize is None
             and not self._has_format_change(info, state.output_ext)
         ):
@@ -1015,11 +1422,33 @@ class MovieDurationExtender(QWidget):
             self.fps_spin.setValue(fps if fps is not None else 0.0)
             if len(states) == 1:
                 info = states[0].info
-                frames = target_frame_count(states[0].target_seconds, info.fps)
-                note = '' if all_sequence else ' · FPS는 영상에서 자동으로 읽음'
-                self.frames_label.setText(f'= {frames}프레임 (원본 {info.frame_count}프레임){note}')
+                fit_org = self._fit_org(states[0])
+                if fit_org is not None:
+                    org_fps = org_output_fps(info, fit_org)
+                    self.frames_label.setText(
+                        f'= ORG {fit_org.frame_count}프레임 · {_fps_text(org_fps)}fps '
+                        f'(원본 {info.frame_count}프레임 · {_fps_text(info.fps)}fps) · '
+                        f'{FPS_MODE_LABELS[states[0].fps_mode]}'
+                    )
+                else:
+                    frames = target_frame_count(states[0].target_seconds, info.fps)
+                    note = '' if all_sequence else ' · FPS는 영상에서 자동으로 읽음'
+                    self.frames_label.setText(f'= {frames}프레임 (원본 {info.frame_count}프레임){note}')
             else:
                 self.frames_label.setText("값이 다른 칸은 '여러 값'으로 보이고, 바꾼 칸만 선택 항목 전체에 적용됩니다.")
+
+            orgs = [state for state in states if state.org is not None]
+            fitted = [state for state in states if self._fit_org(state) is not None]
+            self.org_length_btn.setEnabled(bool(orgs))
+            self.fps_mode_combo.setEnabled(bool(fitted))
+            self._sync_combo(self.fps_mode_combo, _common(state.fps_mode for state in states))
+            if len(states) > 1:
+                self.org_label.setText(f'ORG 확인 {len(orgs)}/{len(states)}개 · 맞춤 적용 {len(fitted)}개')
+            elif states[0].org is not None:
+                applied = ' · 적용 중' if states[0].org_fit else ''
+                self.org_label.setText(_org_text(states[0].org) + applied)
+            else:
+                self.org_label.setText(states[0].org_status)
 
             self._sync_combo(self.preset_combo, _common(self._preset_index(state) for state in states))
             resized = [state.resize for state in states if state.resize is not None]
@@ -1075,6 +1504,7 @@ class MovieDurationExtender(QWidget):
 
         def update(state: RowState) -> None:
             state.target_seconds = value
+            state.org_fit = False
 
         self._apply_to_selected(update)
 
@@ -1082,8 +1512,59 @@ class MovieDurationExtender(QWidget):
         def update(state: RowState) -> None:
             # 원본 프레임 수와 정확히 같아지도록 frame_count / fps 로 맞춥니다.
             state.target_seconds = state.info.frame_count / state.info.fps
+            state.org_fit = False
 
         self._apply_to_selected(update)
+
+    @staticmethod
+    def _set_org_fit(state: RowState) -> None:
+        """행을 ORG 맞춤으로 바꿉니다. 목표 길이 칸에도 ORG 길이(초)를 보여 둡니다."""
+        state.org_fit = True
+        state.target_seconds = state.org.frame_count / org_output_fps(state.info, state.org)
+
+    def _on_org_length(self) -> None:
+        def update(state: RowState) -> None:
+            if state.org is not None:
+                self._set_org_fit(state)
+
+        self._apply_to_selected(update)
+
+    def _on_fps_mode_changed(self, index: int) -> None:
+        mode = self.fps_mode_combo.itemData(index)
+        if self._populating or mode == MIXED or mode is None:
+            return
+
+        def update(state: RowState) -> None:
+            state.fps_mode = mode
+
+        self._apply_to_selected(update)
+
+    def _on_org_button(self, state: RowState) -> None:
+        """목록 ORG 열 버튼.
+
+        로그인 전이면 로그인 대화상자를, ORG 를 찾았으면 그 행을 ORG 맞춤으로,
+        샷을 못 찾았으면 샷 코드를 직접 입력받아 다시 찾습니다.
+        """
+        row = self._row_of(state)
+        if row is None:
+            return
+        if state.org is not None:
+            self._set_org_fit(state)
+            self._refresh_row(row)
+            self._refresh_statuses()
+            if row in self._selected_rows():
+                self._sync_panel()
+            return
+        if self._sg is None:
+            self._login()
+            return
+        if state.org_status == ORG_PENDING_TEXT:
+            return
+        shot_code, ok = QInputDialog.getText(
+            self, APP_NAME, f'{state.org_status}\n\nShotGrid 샷 코드를 입력해 주세요.'
+        )
+        if ok and shot_code.strip():
+            self._lookup_orgs_async([(state, shot_code.strip())])
 
     def _on_fps_changed(self, value: float) -> None:
         if value <= 0:
@@ -1185,6 +1666,165 @@ class MovieDurationExtender(QWidget):
         self._update_preview()
 
     # ------------------------------------------------------------------
+    # ShotGrid 로그인·ORG 조회
+    # ------------------------------------------------------------------
+
+    def _update_login_label(self) -> None:
+        if self._sg is None:
+            self.sg_login_label.setText('ShotGrid 로그인 전')
+        else:
+            self.sg_login_label.setText(f'{self._sg_login} 로그인됨')
+        self.sg_login_btn.setVisible(self._sg is None)
+        self.sg_logout_btn.setVisible(self._sg is not None)
+
+    def start_shotgrid_login(self) -> None:
+        """앱 시작 때 로그인합니다.
+
+        저장된 session token 이 있으면 백그라운드에서 확인해 창 없이 로그인하고,
+        없거나 확인에 실패하면 로그인 창을 띄웁니다.
+        """
+        settings = _settings()
+        token = str(settings.value(SHOTGRID_TOKEN_KEY, '') or '')
+        if not token:
+            self._login()
+            return
+        self.sg_login_label.setText('ShotGrid 로그인 확인 중…')
+        login = str(settings.value(SHOTGRID_LOGIN_KEY, '') or '')
+        threading.Thread(target=self._restore_login, args=(login, token), daemon=True).start()
+
+    def _restore_login(self, login: str, token: str) -> None:
+        """백그라운드 스레드에서 저장된 session token 으로 접속을 확인합니다."""
+        try:
+            sg = shotgrid.connect_with_token(token)
+        except Exception as exc:  # noqa: BLE001 - 만료(AuthenticationFault) 등 실패하면 저장값을 지우고 로그인 창을 띄웁니다.
+            log.warning('저장된 ShotGrid 로그인 확인 실패: %s', exc)
+            self._restore_signals.failed.emit(str(exc))
+            return
+        self._restore_signals.approved.emit(sg, shotgrid.AppSession(login, token))
+
+    def _on_login_restored(self, sg, session: shotgrid.AppSession) -> None:
+        self._on_logged_in(sg, session.login)
+
+    def _on_login_restore_failed(self, _error: str) -> None:
+        _clear_saved_login()
+        self._update_login_label()
+        self._login()
+
+    def _login(self) -> None:
+        """브라우저 승인 로그인 창을 엽니다. 이미 열려 있으면 앞으로 가져옵니다."""
+        if self._login_dialog is not None:
+            self._login_dialog.raise_()
+            self._login_dialog.activateWindow()
+            return
+        dialog = LoginDialog(self)
+        dialog.finished.connect(lambda _result, target=dialog: self._on_login_dialog_finished(target))
+        self._login_dialog = dialog
+        dialog.open()
+
+    def _on_login_dialog_finished(self, dialog: LoginDialog) -> None:
+        self._login_dialog = None
+        dialog.deleteLater()
+        if dialog.session is None:
+            # 로그인은 필수입니다. 로그인하지 않고 창을 닫으면 앱을 종료합니다.
+            if not self._closing:
+                self.close()
+            return
+        session = dialog.session
+        settings = _settings()
+        # 로그아웃할 때까지 로그인을 유지하도록 아이디와 session token 을 저장합니다.
+        settings.setValue(SHOTGRID_LOGIN_KEY, session.login)
+        settings.setValue(SHOTGRID_TOKEN_KEY, session.token)
+        self._on_logged_in(dialog.sg, session.login)
+
+    def _on_logged_in(self, sg, login: str) -> None:
+        self._sg = sg
+        self._sg_login = login
+        self._update_login_label()
+        self._lookup_orgs_async([(state, None) for state in self._rows if state.org is None])
+        for row in range(len(self._rows)):
+            self._refresh_org_cell(row)
+
+    def _logout(self) -> None:
+        """연결과 저장된 로그인을 지우고, 행들의 ORG 정보·ORG 맞춤을 풀어 로그인 전 상태로 되돌립니다."""
+        self._sg = None
+        self._sg_login = ''
+        _clear_saved_login()
+        for row, state in enumerate(self._rows):
+            state.org = None
+            state.org_status = ORG_LOGIN_TEXT
+            state.org_fit = False
+            self._refresh_row(row)
+        self._refresh_statuses()
+        self._sync_panel()
+        self._update_login_label()
+        # 로그인은 필수이므로 로그아웃하면 바로 로그인 창을 다시 띄웁니다.
+        self._login()
+
+    def _on_login_expired(self) -> None:
+        """ORG 조회 중 session token 이 만료되면 로그아웃하고 로그인 창에 알립니다(팝업 없음)."""
+        if self._sg is None:
+            return
+        self._logout()
+        self.sg_login_label.setText(LOGIN_EXPIRED_TEXT)
+        self._login_dialog._set_status(LOGIN_EXPIRED_TEXT, error=True)
+
+    def _row_of(self, state: RowState) -> int | None:
+        """행 상태의 현재 행 번호. 삭제된 행이면 None(같은 파일을 중복 추가할 수 있어 객체로 비교합니다)."""
+        for row, candidate in enumerate(self._rows):
+            if candidate is state:
+                return row
+        return None
+
+    def _lookup_orgs_async(self, items: list[tuple[RowState, str | None]]) -> None:
+        """행들을 '확인 중'으로 바꾸고 백그라운드 스레드에서 ORG 를 찾습니다.
+
+        Args:
+            items: (행 상태, 샷 코드) 목록. 샷 코드가 None 이면 입력 파일 이름으로 샷을 찾습니다.
+        """
+        if not items:
+            return
+        for state, _shot_code in items:
+            state.org_status = ORG_PENDING_TEXT
+            row = self._row_of(state)
+            if row is not None:
+                self._refresh_org_cell(row)
+        threading.Thread(target=self._lookup_orgs, args=(self._sg, items), daemon=True).start()
+
+    def _lookup_orgs(self, sg, items: list[tuple[RowState, str | None]]) -> None:
+        """백그라운드 스레드에서 각 행의 최신 org 를 ShotGrid 에서 찾습니다."""
+        with self._org_lock:
+            for state, shot_code in items:
+                try:
+                    if shot_code:
+                        org = shotgrid.find_org_info_by_shot_code(sg, shot_code)
+                    else:
+                        org = shotgrid.find_org_info(sg, state.info.path)
+                    error = ''
+                except MediaDurationError as exc:
+                    org, error = None, str(exc)
+                except shotgrid.AuthenticationFault:
+                    # session token 이 만료되면 남은 항목도 실패하므로 조회를 멈춥니다.
+                    log.warning('ShotGrid 로그인 만료: %s', state.info.path)
+                    self._org_signals.expired.emit()
+                    return
+                except Exception as exc:
+                    # 네트워크 오류로 결과를 못 보내면 버튼이 '확인 중'에 머무르므로 이유를 넘깁니다.
+                    log.warning('ORG 확인 실패: %s', state.info.path, exc_info=True)
+                    org, error = None, f'ORG 확인 실패: {exc}'
+                self._org_signals.found.emit(state, org, error)
+
+    def _on_org_found(self, state: RowState, org: OrgInfo | None, error: str) -> None:
+        row = self._row_of(state)
+        # 로그아웃 뒤 늦게 도착한 결과는 버립니다.
+        if row is None or self._sg is None:
+            return
+        state.org = org
+        state.org_status = error
+        self._refresh_org_cell(row)
+        if row in self._selected_rows():
+            self._sync_panel()
+
+    # ------------------------------------------------------------------
     # 미리보기
     # ------------------------------------------------------------------
 
@@ -1265,7 +1905,18 @@ class MovieDurationExtender(QWidget):
             if status != STATUS_WAIT:
                 self._pre_failed += 1
                 continue
-            jobs.append(Job(row, state.info, state.target_seconds, state.output_path, state.output_ext, state.resize))
+            jobs.append(
+                Job(
+                    row,
+                    state.info,
+                    state.target_seconds,
+                    state.output_path,
+                    state.output_ext,
+                    state.resize,
+                    self._fit_org(state),
+                    state.fps_mode,
+                )
+            )
         return jobs
 
     def _start(self) -> None:
@@ -1322,11 +1973,21 @@ class MovieDurationExtender(QWidget):
             self._info('처리 중에는 닫을 수 없습니다. 완료 후 다시 시도해 주세요.')
             event.ignore()
             return
+        self._closing = True
+        if self._login_dialog is not None:
+            self._login_dialog.reject()
         self._save_geometry()
         event.accept()
 
     def _info(self, text: str) -> None:
         QMessageBox.information(self, APP_NAME, text)
+
+
+def _clear_saved_login() -> None:
+    """설정에 저장한 ShotGrid 아이디와 session token 을 지웁니다."""
+    settings = _settings()
+    settings.remove(SHOTGRID_LOGIN_KEY)
+    settings.remove(SHOTGRID_TOKEN_KEY)
 
 
 def _apply_dark_theme(app: QApplication) -> None:
@@ -1401,6 +2062,7 @@ def _start(argv: list[str]) -> tuple[int | None, tuple]:
             return 0, (window,)
     except Exception as exc:  # noqa: BLE001
         show_error(window, APP_NAME, '설치 위치를 정리하지 못했습니다.', exc, _log_file())
+    window.start_shotgrid_login()
     auto_updater = menubar = None
     try:
         auto_updater = AutoUpdater(window, APP_NAME, is_busy=window._is_running)
