@@ -919,6 +919,21 @@ def test_start_with_expired_token_clears_it_and_shows_login(qapp, window, shotgr
     assert window._login_dialog.isVisible() and window._sg is None
     assert shotgrid_env['connect'] == ['OLD']
     assert mde_app._settings().value('shotgrid/session_token') is None
+    assert window._login_dialog.status_label.text() == mde_app.LOGIN_EXPIRED_TEXT
+
+
+def test_start_with_network_error_keeps_saved_token(qapp, window, shotgrid_env):
+    settings = mde_app._settings()
+    settings.setValue('shotgrid/login', 'artist')
+    settings.setValue('shotgrid/session_token', 'OLD')
+    shotgrid_env['connect_error'] = OSError('network down')
+    window.start_shotgrid_login()
+    _wait_for(qapp, lambda: window._login_dialog is not None)
+    assert window._login_dialog.isVisible() and window._sg is None
+    assert 'network down' in window._login_dialog.status_label.text()
+    # 인증 오류가 아니면 저장된 로그인을 지우지 않습니다.
+    assert mde_app._settings().value('shotgrid/session_token') == 'OLD'
+    assert mde_app._settings().value('shotgrid/login') == 'artist'
 
 
 def test_start_without_token_shows_login(qapp, window, shotgrid_env):

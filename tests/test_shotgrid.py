@@ -283,13 +283,16 @@ class _FakeResponse:
 
 def test_send_posts_form_with_user_agent(monkeypatch):
     sent = []
+    seen = {}
 
-    def fake_urlopen(request, context=None):
+    def fake_urlopen(request, context=None, timeout=None):
+        seen['timeout'] = timeout
         sent.append((request, context))
         return _FakeResponse(200, b'{}')
 
     monkeypatch.setattr(shotgrid.urllib.request, 'urlopen', fake_urlopen)
     assert shotgrid._send('POST', 'https://example.test/a', {'appName': 'A B', 'machineId': 'PC'}) == (200, b'{}')
+    assert seen['timeout'] == shotgrid.HTTP_TIMEOUT_SECONDS == 30
     request, context = sent[0]
     assert request.get_method() == 'POST'
     assert request.data == b'appName=A+B&machineId=PC'
@@ -303,7 +306,7 @@ def test_send_put_without_form_and_http_error_status(monkeypatch):
 
     sent = []
 
-    def fake_urlopen(request, context=None):
+    def fake_urlopen(request, context=None, timeout=None):
         sent.append(request)
         raise urllib.error.HTTPError(request.full_url, 404, 'Not Found', {}, io.BytesIO(b'gone'))
 

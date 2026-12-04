@@ -46,6 +46,8 @@ _APP_SESSION_URL = f'{SHOTGRID_URL}/internal_api/app_session_request'
 # org 플레이트 Version 이 걸린 Task 이름
 ORG_TASK = 'plate'
 # 샷 코드 후보를 만들 때 이름을 나누는 구분자(_ . -)
+# HTTP 요청 하나가 응답 없이 멈추지 않도록 두는 제한 시간(초)
+HTTP_TIMEOUT_SECONDS = 30
 _TOKEN_RE = re.compile(r'[^._-]+')
 # 파일 이름과 함께 볼 상위 폴더 단계 수
 _PARENT_LEVELS = 2
@@ -83,7 +85,7 @@ def _send(method: str, url: str, data: dict | None = None) -> tuple[int, bytes]:
     request = urllib.request.Request(url, data=body, method=method, headers={'User-Agent': USER_AGENT})
     context = ssl.create_default_context(cafile=certifi.where())
     try:
-        with urllib.request.urlopen(request, context=context) as response:
+        with urllib.request.urlopen(request, context=context, timeout=HTTP_TIMEOUT_SECONDS) as response:
             return response.status, response.read()
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read()

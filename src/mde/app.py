@@ -1696,19 +1696,27 @@ class MovieDurationExtender(QWidget):
         """백그라운드 스레드에서 저장된 session token 으로 접속을 확인합니다."""
         try:
             sg = shotgrid.connect_with_token(token)
-        except Exception as exc:  # noqa: BLE001 - 만료(AuthenticationFault) 등 실패하면 저장값을 지우고 로그인 창을 띄웁니다.
+        except shotgrid.AuthenticationFault as exc:
+            # session token 이 만료됐거나 유효하지 않으면 저장값을 지우고 로그인 창을 띄웁니다.
+            log.warning('저장된 ShotGrid 로그인 만료: %s', exc)
+            self._restore_signals.failed.emit(LOGIN_EXPIRED_TEXT)
+            return
+        except Exception as exc:  # noqa: BLE001 - 네트워크 오류 등은 저장값을 두고 로그인 창에 이유를 보여 줍니다.
             log.warning('저장된 ShotGrid 로그인 확인 실패: %s', exc)
-            self._restore_signals.failed.emit(str(exc))
+            self._restore_signals.failed.emit(f'ShotGrid 에 연결하지 못했습니다.\n{exc}')
             return
         self._restore_signals.approved.emit(sg, shotgrid.AppSession(login, token))
 
     def _on_login_restored(self, sg, session: shotgrid.AppSession) -> None:
         self._on_logged_in(sg, session.login)
 
-    def _on_login_restore_failed(self, _error: str) -> None:
-        _clear_saved_login()
+    def _on_login_restore_failed(self, error: str) -> None:
+        # 인증 오류(만료)일 때만 저장된 로그인을 지웁니다. 네트워크가 잠깐 끊긴 경우에는 남겨 둡니다.
+        if error == LOGIN_EXPIRED_TEXT:
+            _clear_saved_login()
         self._update_login_label()
         self._login()
+        self._login_dialog._set_status(error, error=True)
 
     def _login(self) -> None:
         """브라우저 승인 로그인 창을 엽니다. 이미 열려 있으면 앞으로 가져옵니다."""
