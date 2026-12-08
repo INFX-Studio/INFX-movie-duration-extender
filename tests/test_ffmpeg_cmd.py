@@ -128,9 +128,9 @@ def test_video_to_mp4_command_keeps_even_scale_with_tpad():
     assert cmd[-3:] == ['-movflags', '+faststart', '/data/out.mp4']
 
 
-def test_video_to_png_sequence_starts_at_one():
+def test_video_to_png_sequence_starts_at_1001():
     cmd = core.build_video_extend_command(_video_info(), 10.0, '/data/out/shot.%04d.png', ffmpeg_bin='ffmpeg')
-    assert cmd[-3:] == ['-start_number', '1', '/data/out/shot.%04d.png']
+    assert cmd[-3:] == ['-start_number', '1001', '/data/out/shot.%04d.png']
     vf = cmd[cmd.index('-vf') + 1]
     assert vf.endswith('scale=in_color_matrix=bt709:in_range=tv,format=rgb48be')
     assert cmd[cmd.index('-pix_fmt') + 1] == 'rgb48be'
@@ -180,6 +180,17 @@ def test_sequence_convert_command(tmp_path):
         + BT709_TAGS
         + ['-movflags', '+faststart', '-r', '24.000000', out]
     )
+
+
+def test_sequence_convert_to_png_numbers_from_1001(tmp_path):
+    # 입력이 1번부터여도 extend_sequence 가 만든 임시 시퀀스와 출력은 1001번부터입니다.
+    for frame in range(1, 4):
+        (tmp_path / f'shot.{frame:04d}.png').write_bytes(b'x')
+    info = core.analyze_sequence_file(str(tmp_path / 'shot.0001.png'), fps=24.0)
+    out = str(tmp_path / 'out' / 'shot.%04d.jpg')
+    cmd = core.build_sequence_convert_command(info, 1.0, out, input_pattern='/tmp/hold.%04d.png', ffmpeg_bin='ffmpeg')
+    assert cmd[3:5] == ['-start_number', '1001']
+    assert cmd[-3:] == ['-start_number', '1001', out]
 
 
 def test_resolve_binaries_frozen(monkeypatch, tmp_path):

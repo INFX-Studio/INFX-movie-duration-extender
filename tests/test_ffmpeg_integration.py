@@ -47,7 +47,7 @@ def test_extend_video_to_png_sequence(source_video, tmp_path):
     core.extend_media(info, 2.0, str(tmp_path / 'seq' / 'out.%04d.png'))
     names = sorted(p.name for p in (tmp_path / 'seq').iterdir())
     assert len(names) == 48
-    assert names[0] == 'out.0001.png'
+    assert names[0] == 'out.1001.png'
 
 
 @pytest.mark.parametrize('ext', ['.mov', '.mp4'])
@@ -62,12 +62,43 @@ def test_extend_video_with_resize(source_video, tmp_path, ext):
 def test_sequence_resize_same_format(source_video, tmp_path):
     info = core.probe_video(source_video)
     core.extend_media(info, 1.0, str(tmp_path / 'seq' / 'out.%04d.png'))
-    seq = core.analyze_sequence_file(str(tmp_path / 'seq' / 'out.0001.png'), fps=24.0)
+    seq = core.analyze_sequence_file(str(tmp_path / 'seq' / 'out.1001.png'), fps=24.0)
     assert (seq.width, seq.height) == (321, 241)
     core.extend_media(seq, 1.5, str(tmp_path / 'small' / 'out.%04d.png'), resize=core.ResizeSpec(100, 100, 'crop'))
     names = sorted(p.name for p in (tmp_path / 'small').iterdir())
     assert len(names) == 36
     assert _image_size(str(tmp_path / 'small' / names[-1])) == (100, 100)
+
+
+def test_sequence_from_frame_1_converts_to_jpg_from_1001(tmp_path):
+    seq_dir = tmp_path / 'seq'
+    seq_dir.mkdir()
+    subprocess.run(
+        [ffmpeg_path(), '-y', '-f', 'lavfi', '-i', 'testsrc=size=64x48:rate=24', '-frames:v', '3',
+         '-start_number', '1', str(seq_dir / 'in.%04d.png')],
+        check=True,
+        capture_output=True,
+    )
+    seq = core.analyze_sequence_file(str(seq_dir / 'in.0001.png'), fps=4.0)
+    core.extend_media(seq, 1.0, str(tmp_path / 'out' / 'in.%04d.jpg'))
+    names = sorted(p.name for p in (tmp_path / 'out').iterdir())
+    assert names == [f'in.{i:04d}.jpg' for i in range(1001, 1005)]
+
+
+def test_sequence_from_frame_1_resize_same_format_from_1001(tmp_path):
+    seq_dir = tmp_path / 'seq'
+    seq_dir.mkdir()
+    subprocess.run(
+        [ffmpeg_path(), '-y', '-f', 'lavfi', '-i', 'testsrc=size=64x48:rate=24', '-frames:v', '3',
+         '-start_number', '1', str(seq_dir / 'in.%04d.png')],
+        check=True,
+        capture_output=True,
+    )
+    seq = core.analyze_sequence_file(str(seq_dir / 'in.0001.png'), fps=4.0)
+    core.extend_media(seq, 1.0, str(tmp_path / 'out' / 'in.%04d.png'), resize=core.ResizeSpec(32, 32, 'crop'))
+    names = sorted(p.name for p in (tmp_path / 'out').iterdir())
+    assert names == [f'in.{i:04d}.png' for i in range(1001, 1005)]
+    assert _image_size(str(tmp_path / 'out' / names[-1])) == (32, 32)
 
 
 def test_extract_preview_frame_from_video(source_video, tmp_path):
@@ -80,7 +111,7 @@ def test_extract_preview_frame_from_video(source_video, tmp_path):
 def test_sequence_to_mov(source_video, tmp_path):
     info = core.probe_video(source_video)
     core.extend_media(info, 1.0, str(tmp_path / 'seq' / 'out.%04d.png'))
-    seq = core.analyze_sequence_file(str(tmp_path / 'seq' / 'out.0001.png'), fps=24.0)
+    seq = core.analyze_sequence_file(str(tmp_path / 'seq' / 'out.1001.png'), fps=24.0)
     output = core.extend_media(seq, 2.0, str(tmp_path / 'hold.mov'))
     assert core.probe_video(output).frame_count == 48
 
@@ -115,7 +146,7 @@ def test_fit_to_org_time_mode_changes_fps(source_video, tmp_path):
 def test_fit_to_org_sequence_output_starts_at_org_first(source_video, tmp_path):
     info = core.probe_video(source_video)
     core.extend_media(info, 1.0, str(tmp_path / 'seq' / 'out.%04d.png'))
-    seq = core.analyze_sequence_file(str(tmp_path / 'seq' / 'out.0001.png'), fps=24.0)
+    seq = core.analyze_sequence_file(str(tmp_path / 'seq' / 'out.1001.png'), fps=24.0)
     org = core.OrgInfo('SH010', 'SH010_org_v001', 1001, 1030)
     core.extend_media(seq, 1.0, str(tmp_path / 'org' / 'out.%04d.png'), org=org)
     names = sorted(p.name for p in (tmp_path / 'org').iterdir())
@@ -156,7 +187,7 @@ def test_same_format_keeps_h264_chroma(tmp_path):
 def test_png_from_10bit_video_is_16bit_and_mp4_from_png_is_tagged_bt709(source_video, tmp_path):
     info = core.probe_video(source_video)
     core.extend_media(info, 1.0, str(tmp_path / 'seq' / 'out.%04d.png'))
-    seq = core.analyze_sequence_file(str(tmp_path / 'seq' / 'out.0001.png'), fps=24.0)
+    seq = core.analyze_sequence_file(str(tmp_path / 'seq' / 'out.1001.png'), fps=24.0)
     assert seq.pix_fmt == 'rgb48be'
     output = core.probe_video(core.extend_media(seq, 1.0, str(tmp_path / 'out.mp4')))
     assert (output.pix_fmt, output.color_space, output.color_range) == ('yuv420p', 'bt709', 'tv')

@@ -710,6 +710,8 @@ class MovieDurationExtender(QWidget):
         self._org_signals = _OrgSignals()
         self._org_signals.found.connect(self._on_org_found)
         self._org_signals.expired.connect(self._on_login_expired)
+        # ORG 비교 단계를 건너뛴다는 안내를 확인했는지 여부입니다. 같은 실행 동안만 기억합니다.
+        self._org_compare_notice_acked = False
         threading.Thread(target=warmup_ffprobe, daemon=True).start()
         self._build_ui()
         self._restore_geometry()
@@ -1933,11 +1935,18 @@ class MovieDurationExtender(QWidget):
         if not self._rows:
             self._info('처리할 항목이 없습니다.')
             return
-
+        # _collect_jobs 가 상태 열을 처리 전 상태로 바꾸므로, 안내에서 취소하면 원래 문구로 되돌립니다.
+        previous_statuses = [self.table.item(row, self.COL_STATUS).text() for row in range(len(self._rows))]
         jobs = self._collect_jobs()
         if not jobs:
             self._show_summary(0, 0)
             return
+        if not self._org_compare_notice_acked and any(state.org is not None for state in self._rows):
+            if not self._confirm_org_compare_skipped():
+                for row, text in enumerate(previous_statuses):
+                    self._set_status(row, text)
+                return
+            self._org_compare_notice_acked = True
 
         self._set_controls_enabled(False)
         self._thread = QThread(self)
@@ -1947,6 +1956,23 @@ class MovieDurationExtender(QWidget):
         self._worker.row_status.connect(self._set_status)
         self._worker.finished.connect(self._on_finished)
         self._thread.start()
+
+    def _confirm_org_compare_skipped(self) -> bool:
+        """ORG 비교 단계를 건너뛰고 진행한다는 안내를 보여 줍니다. 확인하고 진행하면 True 를 돌려줍니다."""
+        box = QMessageBox(self)
+        box.setWindowTitle(APP_NAME)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(
+            '이 전용 앱은 사내 스토리지에 접근할 수 없어 ORG와 비교(ORG 이미지와 결과물 비교) 단계를 '
+            '건너뛰고 변환을 진행합니다.\n\n'
+            'ORG 비교는 사내 Flova 의 Media Duration Extender 에서 확인해 주세요.'
+        )
+        proceed_button = box.addButton('확인하고 진행', QMessageBox.ButtonRole.AcceptRole)
+        cancel_button = box.addButton('취소', QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(proceed_button)
+        box.setEscapeButton(cancel_button)
+        box.exec()
+        return box.clickedButton() is proceed_button
 
     def _on_finished(self, success: int, failed: int) -> None:
         self._thread.quit()

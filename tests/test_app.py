@@ -814,9 +814,93 @@ def test_start_passes_org_and_fps_mode_to_worker(qapp, window, tmp_path, shotgri
     window.table.selectRow(0)
     window.org_length_btn.click()
     window.fps_mode_combo.setCurrentIndex(window.fps_mode_combo.findData(mde_app.FPS_MODE_TIME))
+    monkeypatch.setattr(window, '_confirm_org_compare_skipped', lambda: True)
     window._start()
     _wait_until_idle(qapp, window)
     assert calls == [{'resize': None, 'org': ORG, 'fps_mode': mde_app.FPS_MODE_TIME}]
+
+
+def _org_ready_window(qapp, window, tmp_path, monkeypatch):
+    """ORG 를 찾은 항목 하나가 있는 상태로 만들고, 실제 변환은 가짜로 바꿉니다."""
+    calls = []
+    monkeypatch.setattr(mde_app, 'extend_media', lambda *a, **k: calls.append(k))
+    _make_sequence(tmp_path)
+    window._add_paths([str(tmp_path)])
+    _browser_login(qapp, window)
+    _wait_for(qapp, lambda: window._rows[0].org == ORG)
+    return calls
+
+
+def test_start_with_org_asks_once_before_converting(qapp, window, tmp_path, shotgrid_env, monkeypatch):
+    calls = _org_ready_window(qapp, window, tmp_path, monkeypatch)
+    asked = []
+    monkeypatch.setattr(window, '_confirm_org_compare_skipped', lambda: asked.append(1) or True)
+    window._start()
+    _wait_until_idle(qapp, window)
+    assert asked == [1] and len(calls) == 1
+    # 같은 실행에서는 다시 묻지 않습니다.
+    window._start()
+    _wait_until_idle(qapp, window)
+    assert asked == [1] and len(calls) == 2
+
+
+def test_start_with_org_cancel_does_not_start(qapp, window, tmp_path, shotgrid_env, monkeypatch):
+    calls = _org_ready_window(qapp, window, tmp_path, monkeypatch)
+    asked = []
+    monkeypatch.setattr(window, '_confirm_org_compare_skipped', lambda: asked.append(1) or False)
+    window._start()
+    assert not window._is_running()
+    assert calls == [] and _status(window) == '대기'
+    assert window.messages == []
+    # 취소했으면 다음 시작 때 다시 묻습니다.
+    window._start()
+    assert asked == [1, 1] and calls == []
+
+
+def test_start_with_org_cancel_keeps_previous_status(qapp, window, tmp_path, shotgrid_env, monkeypatch):
+    _org_ready_window(qapp, window, tmp_path, monkeypatch)
+    monkeypatch.setattr(window, '_confirm_org_compare_skipped', lambda: False)
+    window._set_status(0, mde_app.STATUS_DONE)
+    window._start()
+    assert _status(window) == mde_app.STATUS_DONE
+
+
+def test_start_with_org_but_no_jobs_does_not_ask(qapp, window, tmp_path, shotgrid_env, monkeypatch):
+    calls = _org_ready_window(qapp, window, tmp_path, monkeypatch)
+    monkeypatch.setattr(window, '_confirm_org_compare_skipped', lambda: pytest.fail('작업이 없으면 묻지 않습니다.'))
+    window._rows[0].output_path = ''
+    window._start()
+    assert calls == [] and not window._is_running()
+    assert window._org_compare_notice_acked is False
+
+
+def test_start_without_org_does_not_ask(qapp, window, tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(mde_app, 'extend_media', lambda *a, **k: calls.append(k))
+    monkeypatch.setattr(window, '_confirm_org_compare_skipped', lambda: pytest.fail('ORG 항목이 없으면 묻지 않습니다.'))
+    _make_sequence(tmp_path)
+    window._add_paths([str(tmp_path)])
+    window._start()
+    _wait_until_idle(qapp, window)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('choice, expected', [('확인하고 진행', True), ('취소', False)])
+def test_org_compare_notice_box(qapp, window, monkeypatch, choice, expected):
+    shown = []
+
+    def fake_exec(box):
+        buttons = {button.text(): button for button in box.buttons()}
+        shown.append({'text': box.text(), 'buttons': sorted(buttons), 'title': box.windowTitle()})
+        buttons[choice].click()
+        return 0
+
+    monkeypatch.setattr(QMessageBox, 'exec', fake_exec)
+    assert window._confirm_org_compare_skipped() is expected
+    box = shown[0]
+    assert box['title'] == mde_app.APP_NAME
+    assert box['buttons'] == sorted(['확인하고 진행', '취소'])
+    assert 'ORG와 비교' in box['text'] and '건너뛰고' in box['text'] and 'Media Duration Extender' in box['text']
 
 
 def test_login_dialog_waits_for_browser_without_blocking(qapp, window, shotgrid_env):

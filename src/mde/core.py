@@ -40,6 +40,8 @@ OUTPUT_VIDEO_EXTENSIONS = {".mov", ".mp4"}
 OUTPUT_SEQUENCE_EXTENSIONS = {".jpg", ".png"}
 OUTPUT_EXTENSIONS = OUTPUT_VIDEO_EXTENSIONS | OUTPUT_SEQUENCE_EXTENSIONS
 DEFAULT_SEQUENCE_FPS = 24.0
+# 이미지 시퀀스 출력의 시작 프레임 번호입니다. 입력 번호와 상관없이 씁니다(ORG 맞춤만 ORG 첫 프레임 번호를 따릅니다).
+OUTPUT_START_FRAME = 1001
 SEQUENCE_RE = re.compile(r"^(.*?)([._])(\d+)(\.[^.]+)$", re.IGNORECASE)
 FIT_PAD = "pad"
 FIT_CROP = "crop"
@@ -531,7 +533,7 @@ def build_video_extend_command(
     ]
     cmd.extend(encode_args)
     if output_ext in OUTPUT_SEQUENCE_EXTENSIONS:
-        cmd.extend(["-start_number", "1"])
+        cmd.extend(["-start_number", str(OUTPUT_START_FRAME)])
     cmd.append(output)
     return cmd
 
@@ -570,13 +572,15 @@ def build_sequence_convert_command(
     if not pattern:
         raise MediaDurationError("시퀀스 입력 패턴을 확인할 수 없습니다.")
 
+    # input_pattern 은 extend_sequence 가 만든 임시 시퀀스이며, 출력과 같은 번호로 시작합니다.
+    input_start = OUTPUT_START_FRAME if input_pattern else info.start_frame
     framerate = f"{info.fps:.6f}"
     cmd = [
         str(ffmpeg_bin or ffmpeg_path()),
         "-y",
         "-hide_banner",
         "-start_number",
-        str(info.start_frame),
+        str(input_start),
         "-framerate",
         framerate,
         "-i",
@@ -592,7 +596,7 @@ def build_sequence_convert_command(
     cmd.extend(encode_args)
     cmd.extend(["-r", framerate])
     if output_ext in OUTPUT_SEQUENCE_EXTENSIONS:
-        cmd.extend(["-start_number", str(info.start_frame)])
+        cmd.extend(["-start_number", str(OUTPUT_START_FRAME)])
     cmd.append(output_path)
     return cmd
 
@@ -741,10 +745,19 @@ def extend_sequence(info: MediaInfo, target_seconds: float, output_pattern: str 
     output = output_pattern or default_output_path(info, target_seconds, info.extension)
     output_ext = normalize_output_extension(Path(output).suffix)
     _validate_output_path(output, output_ext)
+    input_pattern = info.sequence_pattern
+    # 번호를 1001 부터 새로 매기므로, 쓸 파일이 읽을 원본 프레임과 겹치면 아직 읽지 않은 원본을 덮어씁니다.
+    sources = {
+        _path_key(input_pattern % min(info.start_frame + offset, info.end_frame or info.start_frame + offset))
+        for offset in range(target_frames)
+    }
+    sources.add(_path_key(info.last_frame_path))
+    destinations = {_path_key(output % (OUTPUT_START_FRAME + offset)) for offset in range(target_frames)}
+    if sources & destinations:
+        raise MediaDurationError("출력 경로가 원본 시퀀스와 같습니다. 다른 경로를 지정하세요.")
     output_dir = Path(output).parent
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    input_pattern = info.sequence_pattern
     first_output = None
     for offset in range(target_frames):
         frame = info.start_frame + offset
@@ -752,11 +765,16 @@ def extend_sequence(info: MediaInfo, target_seconds: float, output_pattern: str 
         source = input_pattern % source_frame
         if not os.path.isfile(source):
             source = info.last_frame_path
-        destination = output % frame
+        destination = output % (OUTPUT_START_FRAME + offset)
         shutil.copy2(source, destination)
         first_output = first_output or destination
 
     return first_output or output
+
+
+def _path_key(path: str) -> str:
+    """같은 파일을 가리키는 경로가 같은 값이 되도록 정규화합니다(.., 대소문자, 구분자)."""
+    return os.path.normcase(os.path.normpath(os.path.abspath(path)))
 
 
 def _build_sequence_info(

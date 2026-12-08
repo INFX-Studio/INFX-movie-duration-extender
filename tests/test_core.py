@@ -105,7 +105,58 @@ def test_extend_single_image(tmp_path):
     info = core.analyze_sequence_file(str(still), fps=4.0)
     out_pattern = str(tmp_path / 'out' / 'still.%04d.png')
     core.extend_sequence(info, 1.0, out_pattern)
-    assert sorted(p.name for p in (tmp_path / 'out').iterdir()) == [f'still.{i:04d}.png' for i in range(1, 5)]
+    assert sorted(p.name for p in (tmp_path / 'out').iterdir()) == [f'still.{i:04d}.png' for i in range(1001, 1005)]
+
+
+def test_extend_sequence_numbers_output_from_1001(tmp_path):
+    _make_sequence(tmp_path, start=1, count=3)
+    info = core.analyze_sequence_file(str(tmp_path / 'shot.0001.png'), fps=4.0)
+    out_pattern = str(tmp_path / 'out' / 'shot.%04d.png')
+    first = core.extend_sequence(info, 1.0, out_pattern)
+    assert first == out_pattern % 1001
+    assert sorted(p.name for p in (tmp_path / 'out').iterdir()) == [f'shot.{i:04d}.png' for i in range(1001, 1005)]
+    assert (tmp_path / 'out' / 'shot.1001.png').read_bytes() == b'frame1'
+    assert (tmp_path / 'out' / 'shot.1004.png').read_bytes() == b'frame3'
+
+
+def _snapshot(folder: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in folder.iterdir()}
+
+
+def test_extend_sequence_rejects_output_same_as_source(tmp_path):
+    _make_sequence(tmp_path, start=1001, count=3)
+    info = core.analyze_sequence_file(str(tmp_path / 'shot.1001.png'), fps=4.0)
+    before = _snapshot(tmp_path)
+    with pytest.raises(MediaDurationError, match='출력 경로가 원본 시퀀스와 같습니다'):
+        core.extend_sequence(info, 1.0, info.sequence_pattern)
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize(
+    'make_output',
+    [
+        lambda folder: str(folder / '..' / folder.name / 'shot.%04d.png'),
+        lambda folder: str(folder / 'shot.%03d.png'),
+    ],
+    ids=['dotdot', 'other_padding'],
+)
+def test_extend_sequence_rejects_output_overlapping_source_frames(tmp_path, make_output):
+    # 원본 0990~1010 에 1001 부터 쓰면 아직 읽지 않은 1001~1010 을 덮어씁니다.
+    _make_sequence(tmp_path, start=990, count=21)
+    info = core.analyze_sequence_file(str(tmp_path / 'shot.0990.png'), fps=24.0)
+    before = _snapshot(tmp_path)
+    with pytest.raises(MediaDurationError, match='출력 경로가 원본 시퀀스와 같습니다'):
+        core.extend_sequence(info, 1.0, make_output(tmp_path))
+    assert _snapshot(tmp_path) == before
+
+
+def test_extend_sequence_allows_same_pattern_when_frames_do_not_overlap(tmp_path):
+    # 원본이 0001~0003 이면 1001 부터 쓰는 출력과 겹치는 파일이 없습니다.
+    _make_sequence(tmp_path, start=1, count=3)
+    info = core.analyze_sequence_file(str(tmp_path / 'shot.0001.png'), fps=4.0)
+    core.extend_sequence(info, 1.0, info.sequence_pattern)
+    assert (tmp_path / 'shot.0001.png').read_bytes() == b'frame1'
+    assert (tmp_path / 'shot.1004.png').read_bytes() == b'frame3'
 
 
 def test_output_path_pattern_validation(tmp_path):
