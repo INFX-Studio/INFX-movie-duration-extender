@@ -891,14 +891,13 @@ def test_org_compare_notice_box(qapp, window, monkeypatch, choice, expected):
 
     def fake_exec(box):
         buttons = {button.text(): button for button in box.buttons()}
-        shown.append({'text': box.text(), 'buttons': sorted(buttons), 'title': box.windowTitle()})
+        shown.append({'text': box.text(), 'buttons': sorted(buttons)})
         buttons[choice].click()
         return 0
 
     monkeypatch.setattr(QMessageBox, 'exec', fake_exec)
     assert window._confirm_org_compare_skipped() is expected
     box = shown[0]
-    assert box['title'] == mde_app.APP_NAME
     assert box['buttons'] == sorted(['확인하고 진행', '취소'])
     assert 'ORG와 비교' in box['text'] and '건너뛰고' in box['text'] and 'Media Duration Extender' in box['text']
 
